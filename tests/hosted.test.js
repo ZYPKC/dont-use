@@ -1,9 +1,11 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),{DatabaseSync}=require('node:sqlite')
-for(const decline of [false,true])test('Stripe approval '+(decline?'declines':'succeeds once and refunds'),async()=>{
+for(const mode of ['paid','decline','cash','series'])test('Stripe approval '+mode,async()=>{
+ const decline=mode==='decline'
  const db=new DatabaseSync(':memory:')
  db.exec(fs.readFileSync('hosted/drizzle/0001.sql','utf8'))
  const DB={prepare(sql){let v=[];const stmt=db.prepare(sql);return {bind(...data){v=data;return this},all(){return {results:stmt.all(...v)}},first(){return stmt.get(...v)},run(){return {meta:stmt.run(...v)}}}}}
   db.exec(fs.readFileSync('hosted/drizzle/0002.sql','utf8'))
+ DB.batch=stmts=>stmts.map(x=>x.run())
  let ride,pi,charges=0,refunds=0
  const mock=async(url,o)=>{
  const p=new URL(url).pathname,data=Object.fromEntries(new URLSearchParams(o.body))
@@ -30,7 +32,10 @@ for(const decline of [false,true])test('Stripe approval '+(decline?'declines':'s
  assert.ok((await call('request',false,{...args,total:1680})).error)
  assert.ok((await call('request',false,{...args,total:1,authorize:true})).error)
  assert.equal(ride,undefined)
- const setup=await call('request',false,{...args,total:1680,authorize:true})
+ assert.ok((await call('request',false,{...args,total:1680,authorize:true,payment:'cash',stops:['extra']})).error)
+ if(mode==='cash')args.payment='cash'
+ if(mode==='series')args.extra=[{time:args.time+86400000,reverse:true}]
+ const setup=await call('request',false,{...args,total:mode==='series'?3360:1680,authorize:true})
  assert.equal(setup.url,'https://checkout.stripe.com/test',setup.error)
  assert.equal((await call('trips',true)).trips.length,0)
  const r=await call(decline?'trips':'confirm');assert.equal(r.trips[0].status,'pending')
@@ -38,6 +43,23 @@ for(const decline of [false,true])test('Stripe approval '+(decline?'declines':'s
  assert.ok((await call('status',false,{status:'approved'})).error)
  const result=await call('status',true,{status:'approved'})
  const t=(await call('trips')).trips[0]
+ if(mode==='series'){
+  assert.equal(result.trips.length,2,result.error)
+  assert.equal(charges,1)
+  assert.equal(t.from,'last');assert.equal(t.deferred,true)
+  assert.equal((await call('due',true)).done,0)
+  return
+ }
+ if(mode==='cash'){
+  assert.equal(t.status,'approved',result.error);assert.equal(charges,0)
+  for(const status of ['on the way','arrived'])assert.ok((await call('status',true,{status})).trips)
+  assert.ok((await call('status',true,{status:'riding'})).error)
+  assert.ok((await call('cash')).error)
+  assert.equal((await call('cash',true)).trips[0].paid,true)
+  assert.ok((await call('cash',true)).error)
+  assert.ok((await call('status',true,{status:'riding'})).trips)
+  assert.equal(charges,0);return
+ }
  assert.equal(t.paid,!decline,result.error)
  assert.equal(t.status,decline?'payment required':'approved')
  await call('status',true,{status:'approved'});assert.equal(charges,1)

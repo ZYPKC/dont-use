@@ -3,6 +3,7 @@ import SwiftUI
 import MediaPlayer
 import MusicKit
 import Security
+import CoreLocation
 
 struct Track: Decodable {
     let id: String
@@ -20,6 +21,11 @@ struct Pickup: Decodable, Identifiable {
     let id, name, from, to, phone, email, status: String
     let count, minutes, fare, tip: Int
     let paid: Bool
+    let cash,deferred: Bool?
+    let series: String?
+    let legCount: Int?
+    var payment: String {cash == true ? (paid ? "Cash received":"Cash due") : paid ? "Paid" : deferred == true ? "Due on pickup day":"Unpaid"}
+    var approval: String {cash == true ? "Approve for cash" : series != nil ? "Approve series · first charge "+amount : "Approve and charge "+amount}
     let time: Double
     let stops: [String]
     let messages: [PassengerMessage]
@@ -62,7 +68,22 @@ final class DispatchStore: NSObject, ObservableObject {
     @Published var trips:[Pickup]=[]
     @Published var busy=false
     @Published var connected=false
+    private let locator=CLLocationManager()
     private var key=Vault.read()
+    func shareLocation() async {
+        guard let trip=trips.first(where:{["on the way","arrived","riding"].contains($0.status)}) else {
+            locator.stopUpdatingLocation()
+            return
+        }
+        if locator.authorizationStatus == .notDetermined {locator.requestWhenInUseAuthorization();return}
+        guard locator.authorizationStatus == .authorizedWhenInUse || locator.authorizationStatus == .authorizedAlways else {return}
+        locator.desiredAccuracy=kCLLocationAccuracyBest
+        locator.allowsBackgroundLocationUpdates=true
+        locator.showsBackgroundLocationIndicator=true
+        locator.startUpdatingLocation()
+        guard let fix=locator.location,abs(fix.timestamp.timeIntervalSinceNow)<30,fix.horizontalAccuracy>=0 else{return}
+        await call("gps",["trip":trip.id,"lat":fix.coordinate.latitude,"lon":fix.coordinate.longitude])
+    }
     private var identity="",epoch="",heard=false,wasPlaying=false
     private var lastPause:Bool?
     private var pendingFinish:String?
@@ -86,7 +107,7 @@ final class DispatchStore: NSObject, ObservableObject {
         if connected { Vault.save(key);await authorize() }
     }
     func signOut() {
-        Vault.save("");key="";connected=false;trips=[];songs=[];snapshot=nil;reset()
+        locator.stopUpdatingLocation();Vault.save("");key="";connected=false;trips=[];songs=[];snapshot=nil;reset()
     }
     func loop() async {
         if !key.isEmpty { await connect(key) }
@@ -94,7 +115,8 @@ final class DispatchStore: NSObject, ObservableObject {
             if connected && !busy {
                 if let q=pendingFinish {await call("finished",["qid":q])}
                 else {await call("state")}
-                if tick % 4 == 0 {await call("trips")}
+                if tick % 30 == 0 {await call("due")}
+                if tick % 4 == 0 {await call("trips");await shareLocation()}
                 tick+=1
             }
             try? await Task.sleep(for:.seconds(2))
@@ -107,7 +129,7 @@ final class DispatchStore: NSObject, ObservableObject {
         defer {busy=false}
         var req=URLRequest(url:URL(string:"https://zypkc.com/api")!)
         req.httpMethod="POST"
-        req.timeoutInterval=14
+        req.timeoutInterval=op == "status" ? 60 : 14
         req.setValue("application/json",forHTTPHeaderField:"Content-Type")
         req.setValue(key,forHTTPHeaderField:"X-Driver-Key")
         var body=args
@@ -124,8 +146,10 @@ final class DispatchStore: NSObject, ObservableObject {
                 error=details?["error"] as? String ?? "Service unavailable. Retrying."
                 return
             }
-            if ["trips","message","status","cancel","request"].contains(op) {
+            if op=="gps" || op=="due" {return}
+            if ["trips","message","status","cancel","request","cash","rate"].contains(op) {
                 trips=try JSONDecoder().decode(TripList.self,from:data).trips.sorted{$0.time<$1.time}
+                if op=="status" || op=="cancel" {locator.stopUpdatingLocation()}
             } else {
                 let state=try JSONDecoder().decode(Snapshot.self,from:data)
                 snapshot=state;connected=true

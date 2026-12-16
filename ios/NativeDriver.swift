@@ -116,6 +116,7 @@ struct Schedule: View {
     var body: some View {
         NavigationStack {
             List {
+                NavigationLink("Prepare a route",destination:RouteBuilder())
                 if store.trips.isEmpty {Text("No ride requests yet.")}
                 ForEach(store.trips) { t in
                     NavigationLink(destination:TripScreen(id:t.id)) {
@@ -123,7 +124,7 @@ struct Schedule: View {
                             Text(t.date.formatted()).font(.headline)
                             Text(t.name+" · "+t.status).foregroundStyle(.yellow)
                             Text(t.from+" → "+t.to)
-                            Text(t.amount+(t.paid ? " · Paid":" · Unpaid"))
+                            Text(t.amount+" · "+t.payment)
                         }
                     }
                 }
@@ -157,6 +158,11 @@ struct TripScreen: View {
     @EnvironmentObject var store:DispatchStore
     @State var text=""
     @State var confirm=false
+    @State var recordCash=false
+    @State var price=""
+    @State var stopIndex=0
+    @State var route:MKRoute?
+    @State var cancelRide=false
     @State var mapItem:MKMapItem?
     var body: some View {
         List {
@@ -165,28 +171,69 @@ struct TripScreen: View {
                     Text(t.date.formatted())
                     Text(t.name+" · \(t.count) passenger(s)")
                     Link(t.phone,destination:URL(string:"tel:"+t.phone)!)
-                    Text(t.amount+(t.paid ? " · Paid":" · Unpaid"))
+                    Text(t.amount+" · "+t.payment)
                     Text(([t.from]+t.stops+[t.to]).joined(separator:" → "))
                     if let item=mapItem {
-                        Map {Marker("Next destination",coordinate:item.placemark.coordinate);UserAnnotation()}.frame(height:200)
+                        Map {
+                            Marker("Next destination",coordinate:item.placemark.coordinate)
+                            UserAnnotation()
+                            if let route {MapPolyline(route.polyline).stroke(.blue,lineWidth:5)}
+                        }.frame(height:220)
+                        if let route {
+                            Text(String(format:"%.1f mi · %.0f min",route.distance/1609.344,ceil(route.expectedTravelTime/60)))
+                        }
                         Button("Navigate in Apple Maps"){item.openInMaps(launchOptions:[MKLaunchOptionsDirectionsModeKey:MKLaunchOptionsDirectionsModeDriving])}
                     }
-                }.task(id:t.status) {
+                }.task(id:t.status+String(stopIndex)) {
                     let search=MKLocalSearch.Request()
-                    search.naturalLanguageQuery=t.status=="riding" ? t.to:t.from
+                    search.naturalLanguageQuery=t.status=="riding" ? (t.stops+[t.to])[min(stopIndex,t.stops.count)]:t.from
+                    route=nil
                     mapItem=try? await MKLocalSearch(request:search).start().mapItems.first
+                    guard let target=mapItem,["on the way","arrived","riding"].contains(t.status) else{return}
+                    let request=MKDirections.Request()
+                    request.source=MKMapItem.forCurrentLocation()
+                    request.destination=target
+                    request.transportType = .automobile
+                    route=try? await MKDirections(request:request).calculate().routes.first
                 }
                 Section("Ride controls"){
                     if t.status=="pending" {
-                        Button("Approve and charge "+t.amount){confirm=true}
+                        if let count=t.legCount {Text("Series of "+String(count)+" rides. Approve from the earliest pickup. Later fares are due on each pickup day.")}
+                        Button(t.approval){confirm=true}
                         Button("Decline",role:.destructive){change("declined")}
                     }
-                    if t.status=="approved" { Button("Head to pickup"){change("on the way")} }
+                    if t.status=="approved" { Button("Head to pickup"){change("on the way")}.disabled(!t.paid && t.cash != true) }
+                    if t.status=="charging" {Button("Check payment"){change("approved")}}
+                    if t.status=="payment required" {Text("Payment failed. Ask for a new booking before departure.")}
+                    if t.status=="arrived" && t.cash == true && !t.paid {
+                        Button("Record "+t.amount+" in cash"){recordCash=true}
+                            .confirmationDialog("Cash received?",isPresented:$recordCash){
+                                Button("Confirm cash received"){Task{await store.call("cash",["trip":id])}}
+                            }
+                    }
                     if t.status=="on the way" {Button("Arrived"){change("arrived")}}
                     if t.status=="arrived" {Button("Start Ride"){change("riding")}.disabled(!t.paid)}
-                    if t.status=="riding" {Button("Complete ride"){change("completed")}}
-                }.confirmationDialog("Charge "+t.amount+" and approve?",isPresented:$confirm,titleVisibility:.visible){
-                    Button("Approve and charge"){change("approved")}
+                    if t.status=="riding" {
+                        if stopIndex<t.stops.count {Button("Next destination"){stopIndex+=1}}
+                        Button("Complete ride"){change("completed")}
+                    }
+                }.confirmationDialog(t.approval+"?",isPresented:$confirm,titleVisibility:.visible){
+                    Button(t.approval){change("approved")}
+                }
+                if ["pending","approved","arrived","on the way","payment required"].contains(t.status) && !(t.cash == true && t.paid) {
+                    Button("Cancel ride",role:.destructive){cancelRide=true}
+                    .confirmationDialog("Cancel and refund any card payment?",isPresented:$cancelRide,titleVisibility:.visible){
+                        Button("Cancel and refund",role:.destructive){Task{await store.call("cancel",["trip":id])}}
+                    }
+                }
+                Section("Standing fare for this rider") {
+                    Text("Future trips between these addresses in either direction. Enter 0 to return to mileage pricing.")
+                    TextField("Price in dollars",text:$price).keyboardType(.decimalPad)
+                    Button("Save standing fare"){
+                        if let value=Double(price),value>=0,value<=10000 {
+                            Task{await store.call("rate",["trip":id,"cents":Int((value*100).rounded())]);price=""}
+                        }
+                    }
                 }
                 Section("Messages") {
                     ForEach(t.messages.indices,id:\.self){i in
@@ -220,5 +267,68 @@ struct Options: View {
         f.message=Data("https://zypkc.com/scan".utf8)
         guard let ci=f.outputImage,let cg=CIContext().createCGImage(ci,from:ci.extent) else {return nil}
         return UIImage(cgImage:cg)
+    }
+}
+struct AddressPicker: View {
+    let label:String
+    @Binding var value:String
+    @State private var choices:[String]=[]
+    @State private var selected=""
+    @FocusState private var focused:Bool
+    struct Matches:Decodable {let choices:[String]}
+    var body:some View {
+        TextField(label,text:$value).focused($focused).textContentType(.fullStreetAddress).autocorrectionDisabled()
+            .task(id:value){
+                let term=value
+                choices=[]
+                guard term.count>=2,term != selected else{return}
+                do {
+                    try await Task.sleep(for:.milliseconds(160))
+                    var req=URLRequest(url:URL(string:"https://zypkc.com/api")!)
+                    req.httpMethod="POST"
+                    req.setValue("application/json",forHTTPHeaderField:"Content-Type")
+                    req.setValue(UUID().uuidString.lowercased(),forHTTPHeaderField:"X-Rider")
+                    req.httpBody=try JSONEncoder().encode(["op":"suggest","term":term])
+                    let (data,_)=try await URLSession.shared.data(for:req)
+                    if !Task.isCancelled && value==term {choices=try JSONDecoder().decode(Matches.self,from:data).choices}
+                } catch {}
+            }
+        if focused {
+            ForEach(choices,id:\.self){item in
+                Button(item){selected=item;value=item;choices=[];focused=false}.buttonStyle(.borderless)
+            }
+        }
+    }
+}
+struct RouteBuilder: View {
+    @State var pickup=""
+    @State var destination=""
+    @State var stops:[String]=[]
+    @State var time=Date().addingTimeInterval(3600)
+    var link:URL? {
+        let f=DateFormatter()
+        f.locale=Locale(identifier:"en_US_POSIX")
+        f.timeZone=TimeZone(identifier:"America/Chicago")
+        f.dateFormat="yyyy-MM-dd'T'HH:mm"
+        let data:[String:Any]=["from":pickup,"to":destination,"stops":stops,"pickup":f.string(from:time),"count":"1"]
+        guard let json=try? JSONSerialization.data(withJSONObject:data),let fragment=String(decoding:json,as:UTF8.self).addingPercentEncoding(withAllowedCharacters:.alphanumerics) else{return nil}
+        return URL(string:"https://zypkc.com/book#"+fragment)
+    }
+    var body:some View {
+        Form {
+            Section("Route") {
+                AddressPicker(label:"Pickup",value:$pickup)
+                ForEach(stops.indices,id:\.self){i in AddressPicker(label:"Stop",value:$stops[i])}
+                if stops.count<8 {Button("Add stop"){stops.append("")}}
+                if !stops.isEmpty {Button("Remove last stop"){stops.removeLast()}}
+                AddressPicker(label:"Destination",value:$destination)
+                DatePicker("Pickup time",selection:$time)
+            }
+            if let url=link,!pickup.isEmpty,!destination.isEmpty,!stops.contains("") {
+                Section("Rider reviews the route and supplies payment"){
+                    ShareLink(item:url){Label("Share private booking link",systemImage:"square.and.arrow.up")}
+                }
+            }
+        }.navigationTitle("Prepare route")
     }
 }
