@@ -17,3 +17,7 @@ ios/Info.plist
 *.mobileprovision
 *.cer
 *.pfx
+*.dpapi
+*.ipa
+Driver-access.txt
+*LIVE API.txt

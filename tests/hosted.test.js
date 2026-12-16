@@ -1,0 +1,44 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),{DatabaseSync}=require('node:sqlite')
+for(const decline of [false,true])test('Stripe approval '+(decline?'declines':'succeeds once and refunds'),async()=>{
+ const db=new DatabaseSync(':memory:')
+ db.exec(fs.readFileSync('hosted/drizzle/0001.sql','utf8'))
+ const DB={prepare(sql){let v=[];const stmt=db.prepare(sql);return {bind(...data){v=data;return this},all(){return {results:stmt.all(...v)}},first(){return stmt.get(...v)},run(){return {meta:stmt.run(...v)}}}}}
+ let ride,pi,charges=0,refunds=0
+ const mock=async(url,o)=>{
+ const p=new URL(url).pathname,data=Object.fromEntries(new URLSearchParams(o.body))
+ const ok=x=>Response.json({livemode:true,...x})
+ if(p==='/v1/token')return ok({accessToken:'test',expiresInSeconds:900})
+ if(p==='/v1/directions')return ok({routes:[{distanceMeters:12000,durationSeconds:1200}]})
+ if(p==='/v1/customers')return ok({id:'cus_1'})
+ if(p==='/v1/checkout/sessions'){ride=data.client_reference_id;assert.equal(data.mode,'setup');return ok({id:'cs_1',url:'https://checkout.stripe.com/test'})}
+ if(p==='/v1/checkout/sessions/cs_1')return ok({customer:'cus_1',client_reference_id:ride,mode:'setup',status:'complete',setup_intent:{status:'succeeded',customer:'cus_1',payment_method:'pm_1',metadata:{ride}}})
+ if(p==='/v1/payment_intents'){pi={id:'pi_1',amount:+data.amount,customer:data.customer,currency:'usd',metadata:{ride},status:'requires_confirmation'};return ok(pi)}
+ if(p==='/v1/payment_intents/pi_1')return ok(pi)
+ if(p==='/v1/payment_intents/pi_1/confirm'){charges++;assert.equal(data.off_session,'true');if(decline)return Response.json({error:{type:'card_error'}},{status:402});return ok({status:'succeeded',amount_received:pi.amount})}
+ if(p==='/v1/refunds'){refunds++;assert.equal(+data.amount,1680);return ok({status:'succeeded'})}
+ throw Error(p)
+ }
+ const code=['payments','booking','worker'].map(n=>fs.readFileSync('hosted/'+n+'.mjs','utf8')).join('\n').replace('export default {','return {')
+ const app=Function('fetch',code)(mock)
+ const env={DB,STRIPE_SECRET:'fake',DRIVER_DIGEST:require('crypto').createHash('sha256').update('private').digest('hex')}
+ const sid=crypto.randomUUID()
+ const call=async(op,d=false,fields={})=>(await app.fetch(new Request('https://zypkc.com/api',{method:'POST',headers:{'Content-Type':'application/json','X-Rider':sid,...(d?{'X-Driver-Key':'private'}:{})},body:JSON.stringify({op,trip:ride,...fields})}),env)).json()
+ const args={name:'Test Rider',phone:'5555555555',email:'test@example.org',from:'first',to:'last',time:Date.now()+172800000,count:1,tip:20}
+ const estimate=await call('estimate',false,args);assert.equal(estimate.fare,1400)
+ assert.ok((await call('paymentHealth')).error)
+ assert.ok((await call('request',false,{...args,total:1680})).error)
+ assert.ok((await call('request',false,{...args,total:1,authorize:true})).error)
+ assert.equal(ride,undefined)
+ const setup=await call('request',false,{...args,total:1680,authorize:true})
+ assert.equal(setup.url,'https://checkout.stripe.com/test',setup.error)
+ assert.equal((await call('trips',true)).trips.length,0)
+ const r=await call(decline?'trips':'confirm');assert.equal(r.trips[0].status,'pending')
+ assert.equal(charges,0);assert.equal(r.trips[0].billing,undefined)
+ assert.ok((await call('status',false,{status:'approved'})).error)
+ const result=await call('status',true,{status:'approved'})
+ const t=(await call('trips')).trips[0]
+ assert.equal(t.paid,!decline,result.error)
+ assert.equal(t.status,decline?'payment required':'approved')
+ await call('status',true,{status:'approved'});assert.equal(charges,1)
+ if(!decline){await call('cancel');await call('cancel');assert.equal(refunds,1)}
+})

@@ -1,4 +1,16 @@
-# ZYPKC driver and rider preview
+# ZYPKC driver and rider
+
+## Live service
+
+The public service uses `hosted/` and the SwiftUI app uses `ios/NativeDriver.swift` and `ios/Dispatch.swift`. Riders open https://zypkc.com/scan for music or https://zypkc.com/book for a single ride. Driver access at https://zypkc.com/driver requires the private driver code. The iPhone app plays audio. The browser provides remote controls.
+
+**Approval charges real money.** A rider must consent and complete Stripe card setup. Return to the same browser and open My ride requests if the redirect is interrupted. Approving a pending ride charges the fare and tip immediately. If payment is uncertain, check Stripe and the ride status before taking any other payment. Check refund settlement in Stripe. Keep credentials outside Git.
+
+The hosted build uses a staging directory containing the hosted sources, web/brent.png, web/style.css and the Sites project manifest at .openai/hosting.json with D1 bound to DB. Run node build.cjs in staging. Apply drizzle/0001.sql on initial provisioning. Set DRIVER_DIGEST, APPLE_AUTH and STRIPE_SECRET as runtime secrets. Renew the Apple JWT before expiry. Use the manual Ad Hoc GitHub workflow for the registered iPhones.
+
+Live bookings are device-specific. Cross-device accounts, automated repeat billing, cash, saved fare overrides, wait-time billing, SMS, background GPS and automatic booked music are outstanding. Policy drafts include planned features. Review them against the live service before publication.
+
+## Local preview only
 
 This is a local prototype for one driver. It includes a mobile rider site, a driver dashboard, a shared SQLite backend and iOS source. Use fictional data only. Nothing here publishes to zypkc.com, sends SMS, bills customers or submits an Apple build.
 
@@ -24,6 +36,6 @@ From a fresh checkout use Node 24 LTS, npm ci, npm test and npm start. Run npm r
 
 The driver app and Ad Hoc export use `com.zypkcr-d.driver` from `ios/project.yml`. On a Mac with Xcode and XcodeGen, check that your team has MusicKit enabled for that identifier and that the target phone is registered. Review automatic signing before running `TEAM_ID=your_team bash export.sh` from the `ios` folder. The script uses Xcode release-testing export and writes to ios/build/AdHoc. It does not upload to the App Store. See [Apple Ad Hoc provisioning](https://developer.apple.com/help/account/provisioning-profiles/create-an-ad-hoc-provisioning-profile/).
 
-The SwiftUI client hosts the driver screen and bridges Apple Music playback and foreground GPS. Use the trusted private test server address for the prototype. Test local transport restrictions, permissions, audio session handoff, long-running use, music authorization, queue completion and CarPlay on the device. Apple signing, device testing, icons, reliable background behavior and a downloadable signed IPA are unfinished.
+The signed native build targets the public service. Verify Apple Music authorization, audio handoff, background behavior and CarPlay on the registered phone.
 
 See [requirements and review](docs/Requirements.md), [rider terms](docs/Rider-policies.md), [privacy and consent](docs/Privacy-and-consent.md) and the [internal handbook](docs/Driver-handbook.md).

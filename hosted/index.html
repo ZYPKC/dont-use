@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>ZYPKC • Driver Brent</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/ride.js"></script>
+    <script defer src="/book.js"></script>
+  </head>
+  <body>
+    <header>
+      <a href="/" class="brand">ZYP<span>KC</span></a
+      ><b id="badge">WITH DRIVER BRENT</b>
+    </header>
+    <main>
+      <div class="welcome">
+        <div class="portrait">
+          <img class="brent" src="/brent.png" alt="Brent and his passengers" />
+          <div class="intro">
+            <small>Your ride. Your vibe.</small>
+            <h1>Welcome to<br />Driver <em>Brent’s car.</em></h1>
+          </div>
+        </div>
+        <div class="welcomeActions">
+          <div id="controls"></div>
+          <a
+            class="btn tip"
+            href="https://www.eztipr.com/u/driverbrent"
+            rel="noopener noreferrer"
+            target="_blank"
+            >Tip Driver Brent</a
+          ><button id="schedule">Schedule a ride</button
+          ><button id="showTrips" class="quiet">My ride requests</button>
+        </div>
+      </div>
+      <p id="error" role="alert"></p>
+      <div id="player"></div>
+      <form id="search" hidden>
+        <label
+          >Song or artist<input
+            id="term"
+            required
+            maxlength="90"
+            type="search" /></label
+        ><button>Search Apple Music</button>
+      </form>
+      <div id="results"></div>
+      <div id="queue"></div>
+      <section id="trips"></section>
+      <dialog id="book">
+        <button id="close" class="quiet">Close</button>
+        <h2>Schedule a ride</h2>
+        <p>
+          Review your fare, then save a card with Stripe. Return here to finish
+          your request. Brent must approve the ride before your card is charged.
+        </p>
+        <form id="booking">
+          <label
+            >First and last name<input
+              name="name"
+              autocomplete="name"
+              required /></label
+          ><label
+            >Phone<input
+              name="phone"
+              type="tel"
+              autocomplete="tel"
+              required /></label
+          ><label
+            >Email<input
+              name="email"
+              type="email"
+              autocomplete="email"
+              required /></label
+          ><label
+            >Pickup address including city<input name="from" required /></label
+          ><label>Destination including city<input name="to" required /></label
+          ><label
+            >Stops, one address per line<textarea
+              name="stops"
+            ></textarea></label
+          ><label
+            >Pickup time · Central<input
+              type="datetime-local"
+              name="pickup"
+              required /></label
+          ><label
+            >Passengers<select name="count">
+              <option>1</option>
+              <option>2</option>
+              <option>3</option>
+              <option>4</option>
+            </select></label
+          ><label
+            >Tip<select name="tip">
+              <option value="0">No tip</option>
+              <option value="15">15%</option>
+              <option value="20">20%</option>
+              <option value="25">25%</option>
+              <option value="custom">Custom</option>
+            </select></label
+          ><label
+            >Custom tip ($)<input
+              type="number"
+              min="0"
+              step=".01"
+              name="custom"
+          /></label>
+          <p>
+            First five minutes at pickup free, then $1 per started minute up to
+            $10. First stop free, then $5 per stop. After five minutes at each
+            stop, $0.50 per started minute. Actual tolls extra.
+          </p>
+          <p>
+            We use your contact and trip details to handle your request.
+            Addresses go to Apple Maps to estimate your fare. Only submit
+            details for your own ride.
+          </p>
+          <p id="quote" role="status"></p>
+          <div id="consent" hidden>
+            <p>
+              Cancel 24 hours or more before pickup for a full refund. Later
+              cancellations cost the full fare. Booking tips are refunded on
+              cancellation.
+            </p>
+            <label
+              ><input type="checkbox" id="authorize" />I authorize ZYPKC to save
+              my payment method with Stripe and automatically charge the quoted
+              fare and tip for this ride when Brent approves, even if I’m
+              offline.</label
+            >
+          </div>
+          <button id="submit">Get fare</button>
+        </form>
+      </dialog>
+    </main>
+    <footer>
+      Private rides with Brent · <a href="tel:+18164905539">816-490-5539</a>
+    </footer>
+  </body>
+</html>
