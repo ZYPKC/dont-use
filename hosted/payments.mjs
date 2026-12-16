@@ -46,8 +46,17 @@ async function checkout(env, t) {
       'payment_method_types[0]': 'card',
       client_reference_id: t.id,
       'setup_intent_data[metadata][ride]': t.id,
-      'custom_text[submit][message]':
-        t.cash?'Pay cash at pickup. Your backup card covers a late cancellation fee of $'+(t.fare/100).toFixed(2)+'.':t.series?'Authorize the listed rides. First charge on approval, later rides on each pickup date. Total $'+(t.total/100).toFixed(2)+'.':'Authorize $'+((t.fare+t.tip)/100).toFixed(2)+' for your ride when Brent approves.',
+      'custom_text[submit][message]': t.cash
+        ? 'Pay cash at pickup. Your backup card covers a late cancellation fee of $' +
+          (t.fare / 100).toFixed(2) +
+          '.'
+        : t.series
+          ? 'Authorize the listed rides. First charge on approval, later rides on each pickup date. Total $' +
+            (t.total / 100).toFixed(2) +
+            '.'
+          : 'Authorize $' +
+            ((t.fare + t.tip) / 100).toFixed(2) +
+            ' for your ride when Brent approves.',
       success_url: root + '?confirmed=' + t.id,
       cancel_url: root + '?canceled=' + t.id,
       expires_at: String(Math.floor(t.consent / 1000) + 3600),

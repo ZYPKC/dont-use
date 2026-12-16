@@ -10,7 +10,9 @@
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/ride.js"></script>
     <script defer src="/book.js"></script>
-  <script defer src="/address.js"></script><script defer src="/account.js"></script></head>
+    <script defer src="/address.js"></script>
+    <script defer src="/account.js"></script>
+  </head>
   <body>
     <header>
       <a href="/" class="brand">ZYP<span>KC</span></a
@@ -34,7 +36,9 @@
             target="_blank"
             >Tip Driver Brent</a
           ><button id="schedule">Schedule a ride</button
-          ><button id="account" class="quiet">Log in or create an account</button><button id="showTrips" class="quiet">My ride requests</button>
+          ><button id="account" class="quiet">
+            Log in or create an account</button
+          ><button id="showTrips" class="quiet">My ride requests</button>
         </div>
       </div>
       <p id="error" role="alert"></p>
@@ -52,26 +56,51 @@
       <div id="queue"></div>
       <section id="trips"></section>
       <dialog id="settings">
-<button class="quiet" id="dismiss">Close</button>
-<h2>Rider account</h2>
-<details><summary>Sign in with your private rider code</summary>
-<input autocomplete="off" type="password" id="access" placeholder="Private rider code"><button id="signin">Sign in</button></details>
-<form id="profile">
-<label>First and last name<input name="name" autocomplete="name" required></label>
-<label>Email<input name="email" type="email" autocomplete="email" required></label>
-<label>Phone<input name="phone" type="tel" autocomplete="tel" required></label>
-<label>Home<input class="address" name="home"></label><label>Work<input class="address" name="work"></label>
-<h3>My music</h3><p>These songs start when Brent starts your ride.</p>
-<label>Song or artist<input id="songQuery"></label>
-<button type="button" id="findSong">Search Apple Music</button>
-<div id="songResults"></div><ol id="favorites"></ol>
-<button id="saveAccount">Create account</button>
-</form>
-<section id="signed" hidden><p>Save this private code to sign in on another device. Anyone with it can access your rides.</p>
-<button class="quiet" id="copyCode">Copy my private code</button>
-<button class="quiet" id="signout">Sign out</button></section>
-</dialog>
-<dialog id="book">
+        <button class="quiet" id="dismiss">Close</button>
+        <h2>Rider account</h2>
+        <details>
+          <summary>Sign in with your private rider code</summary>
+          <input
+            autocomplete="off"
+            type="password"
+            id="access"
+            placeholder="Private rider code"
+          /><button id="signin">Sign in</button>
+        </details>
+        <form id="profile">
+          <label
+            >First and last name<input name="name" autocomplete="name" required
+          /></label>
+          <label
+            >Email<input
+              name="email"
+              type="email"
+              autocomplete="email"
+              required
+          /></label>
+          <label
+            >Phone<input name="phone" type="tel" autocomplete="tel" required
+          /></label>
+          <label>Home<input class="address" name="home" /></label
+          ><label>Work<input class="address" name="work" /></label>
+          <h3>My music</h3>
+          <p>These songs start when Brent starts your ride.</p>
+          <label>Song or artist<input id="songQuery" /></label>
+          <button type="button" id="findSong">Search Apple Music</button>
+          <div id="songResults"></div>
+          <ol id="favorites"></ol>
+          <button id="saveAccount">Create account</button>
+        </form>
+        <section id="signed" hidden>
+          <p>
+            Save this private code to sign in on another device. Anyone with it
+            can access your rides.
+          </p>
+          <button class="quiet" id="copyCode">Copy my private code</button>
+          <button class="quiet" id="signout">Sign out</button>
+        </section>
+      </dialog>
+      <dialog id="book">
         <button id="close" class="quiet">Close</button>
         <h2>Schedule a ride</h2>
         <p>
@@ -98,20 +127,43 @@
               required /></label
           ><label
             >Pickup address<input class="address" name="from" required /></label
-          ><label>Destination<input class="address" name="to" required /></label
-          ><div id="stops"></div><button type="button" class="quiet" id="addStop">+ Add stop</button
+          ><label
+            >Destination<input class="address" name="to" required
+          /></label>
+          <div id="stops"></div>
+          <button type="button" class="quiet" id="addStop">+ Add stop</button
           ><label
             >Pickup time · Central<input
               type="datetime-local"
               name="pickup"
               required /></label
           ><label
-            >Payment<select name="payment"><option value="card">Card</option><option value="cash">Cash with backup card</option></select></label>
-<p>Cash is available for one direct ride. A backup card is required.</p>
-<div id="dates"></div><button id="addDate" class="quiet" type="button">+ Add pickup or return</button>
-<label>Repeat weekly for extra weeks<input name="weeks" type="number" min="0" max="40" value="0"></label>
-<label id="playOption" hidden><input type="checkbox" name="play" checked>Play my saved songs when my ride starts</label>
-<label>Passengers<select name="count">
+            >Payment<select name="payment">
+              <option value="card">Card</option>
+              <option value="cash">Cash with backup card</option>
+            </select></label
+          >
+          <p>
+            Cash is available for one direct ride. A backup card is required.
+          </p>
+          <div id="dates"></div>
+          <button id="addDate" class="quiet" type="button">
+            + Add pickup or return
+          </button>
+          <label
+            >Repeat weekly for extra weeks<input
+              name="weeks"
+              type="number"
+              min="0"
+              max="40"
+              value="0"
+          /></label>
+          <label id="playOption" hidden
+            ><input type="checkbox" name="play" checked />Play my saved songs
+            when my ride starts</label
+          >
+          <label
+            >Passengers<select name="count">
               <option>1</option>
               <option>2</option>
               <option>3</option>
@@ -138,9 +190,9 @@
             stop, $0.50 per started minute. Actual tolls extra.
           </p>
           <p>
-            We use your contact and trip details to handle your request.
-            As you type, Apple Maps receives address searches to suggest places and estimate your fare. Only submit
-            details for your own ride.
+            We use your contact and trip details to handle your request. As you
+            type, Apple Maps receives address searches to suggest places and
+            estimate your fare. Only submit details for your own ride.
           </p>
           <p id="quote" role="status"></p>
           <div id="consent" hidden>
@@ -150,8 +202,10 @@
               cancellation.
             </p>
             <label
-              ><input type="checkbox" id="authorize" /><span id="authorization"></span></label
-            >
+              ><input type="checkbox" id="authorize" /><span
+                id="authorization"
+              ></span
+            ></label>
           </div>
           <button id="submit">Get fare</button>
         </form>

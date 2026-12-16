@@ -4,8 +4,8 @@ fs.cpSync('.openai', 'dist/.openai', { recursive: true })
 fs.cpSync('drizzle', 'dist/drizzle', { recursive: true })
 const files = {}
 for (const [name, mime] of Object.entries({
-  'address.js':'application/javascript',
-  'account.js':'application/javascript',
+  'address.js': 'application/javascript',
+  'account.js': 'application/javascript',
   'book.js': 'application/javascript',
   'index.html': 'text/html; charset=utf-8',
   'style.css': 'text/css',
@@ -23,7 +23,9 @@ fs.writeFileSync(
     ';\n' +
     fs.readFileSync('payments.mjs', 'utf8') +
     '\n' +
-    fs.readFileSync('extras.mjs','utf8')+'\n'+fs.readFileSync('booking.mjs', 'utf8') +
+    fs.readFileSync('extras.mjs', 'utf8') +
+    '\n' +
+    fs.readFileSync('booking.mjs', 'utf8') +
     '\n' +
     fs.readFileSync('worker.mjs', 'utf8'),
 )

@@ -38,7 +38,10 @@ async function serve(req, env) {
   const url = new URL(req.url),
     path = url.pathname
   if (path != '/api') {
-    if (url.hostname !== 'zypkc.com' && ['/','/scan','/book','/driver'].includes(path))
+    if (
+      url.hostname !== 'zypkc.com' &&
+      ['/', '/scan', '/book', '/driver'].includes(path)
+    )
       return Response.redirect('https://zypkc.com' + path + url.search, 302)
     const asset =
       files[
@@ -88,17 +91,30 @@ async function serve(req, env) {
     const check = await stripe(env, 'balance')
     return answer({ connected: check.livemode === true })
   }
-  if(op==='suggest')return suggest(env,b)
-  if(op==='due'){guard(driver);return runDue(env)}
-  if(op==='gps')return gps(db,driver,me,b)
-  if(op==='profile'||op==='saveProfile'){guard(!driver);return profile(db,me,{...b,env})}
-  if(op==='catalog'){
-    const term=clean(b.term,90)
-    return answer({songs:await apple(env,'search?types=songs&limit=16&term='+encodeURIComponent(term))})
+  if (op === 'suggest') return suggest(env, b)
+  if (op === 'due') {
+    guard(driver)
+    return runDue(env)
+  }
+  if (op === 'gps') return gps(db, driver, me, b)
+  if (op === 'profile' || op === 'saveProfile') {
+    guard(!driver)
+    return profile(db, me, { ...b, env })
+  }
+  if (op === 'catalog') {
+    const term = clean(b.term, 90)
+    return answer({
+      songs: await apple(
+        env,
+        'search?types=songs&limit=16&term=' + encodeURIComponent(term),
+      ),
+    })
   }
   if (
     [
-      'rate','move','cash',
+      'rate',
+      'move',
+      'cash',
       'trips',
       'request',
       'estimate',
@@ -147,8 +163,12 @@ async function serve(req, env) {
         guard(/^\d+$/.test(b.id))
         const [t] = await apple(env, 'songs/' + b.id)
         guard(t, 'Track unavailable')
-        const i=s.queue.findIndex(x=>x.playlist)
-        s.queue.splice(i<0?s.queue.length:i,0,{ ...t, qid: uid(), num: driver ? 0 : p.num })
+        const i = s.queue.findIndex((x) => x.playlist)
+        s.queue.splice(i < 0 ? s.queue.length : i, 0, {
+          ...t,
+          qid: uid(),
+          num: driver ? 0 : p.num,
+        })
         if (!s.now) next()
       } else if (['pause', 'skip', 'finished'].includes(op)) {
         guard(s.now && s.now.qid === b.qid && (driver || s.now.num === p.num))

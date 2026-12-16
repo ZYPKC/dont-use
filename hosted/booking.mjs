@@ -13,16 +13,28 @@ async function mapsKey(env) {
   }
   return mapKey
 }
-async function suggest(env,b){
- const q=clean(b.term,160)
- guard(q.length>=2)
- const token=await mapsKey(env)
- const r=await fetch('https://maps-api.apple.com/v1/searchAutocomplete?'+new URLSearchParams({q,searchLocation:'39.0997,-94.5786',lang:'en-US'}),{headers:{Authorization:'Bearer '+token},redirect:'manual'})
- guard(r.ok,'Address suggestions unavailable')
- const data=await r.json()
- return answer({choices:(data.results||[]).slice(0,6).map(x=>x.displayLines.join(', '))})
+async function suggest(env, b) {
+  const q = clean(b.term, 160)
+  guard(q.length >= 2)
+  const token = await mapsKey(env)
+  const r = await fetch(
+    'https://maps-api.apple.com/v1/searchAutocomplete?' +
+      new URLSearchParams({
+        q,
+        searchLocation: '39.0997,-94.5786',
+        lang: 'en-US',
+      }),
+    { headers: { Authorization: 'Bearer ' + token }, redirect: 'manual' },
+  )
+  guard(r.ok, 'Address suggestions unavailable')
+  const data = await r.json()
+  return answer({
+    choices: (data.results || [])
+      .slice(0, 6)
+      .map((x) => x.displayLines.join(', ')),
+  })
 }
-async function drive(env,origin,destination){
+async function drive(env, origin, destination) {
   await mapsKey(env)
   const r = await fetch(
     'https://maps-api.apple.com/v1/directions?' +
@@ -77,12 +89,20 @@ async function bookings(env, me, driver, b) {
     const rides = await list()
     // Recover completed checkouts if the browser closed before Stripe redirected.
     if (!driver) {
-      for (const ride of rides.filter(r => r.status === 'setup' && r.time > Date.now() && r.consent > Date.now() - 86400000).slice(0, 12)) {
+      for (const ride of rides
+        .filter(
+          (r) =>
+            r.status === 'setup' &&
+            r.time > Date.now() &&
+            r.consent > Date.now() - 86400000,
+        )
+        .slice(0, 12)) {
         const original = JSON.stringify(ride)
         try {
-          await finalizeSetup(env,ride,me,original)
-        } catch { continue }
-
+          await finalizeSetup(env, ride, me, original)
+        } catch {
+          continue
+        }
       }
       return jsonReply(await list())
     }
@@ -111,38 +131,76 @@ async function bookings(env, me, driver, b) {
       meters += d.meters
       minutes += d.minutes
     }
-    const rate=await db.prepare('SELECT cents FROM rates WHERE id=?').bind(await rateKey(me,from,to)).first()
-    const fare = (rate?.cents||price(meters)) + Math.max(0, stops.length - 1) * 500
+    const rate = await db
+      .prepare('SELECT cents FROM rates WHERE id=?')
+      .bind(await rateKey(me, from, to))
+      .first()
+    const fare =
+      (rate?.cents || price(meters)) + Math.max(0, stops.length - 1) * 500
     const tip =
       b.tip === 'custom'
         ? Math.round(Number(b.custom) * 100)
         : Math.round((fare * Number(b.tip || 0)) / 100)
     guard(
+      ['0', '15', '20', '25', 'custom'].includes(String(b.tip || 0)),
+      'Check your tip selection.',
+    )
+    guard(
       Number.isSafeInteger(tip) && tip >= 0 && tip < 1000000,
       'Check tip amount',
     )
-    const cash=b.payment==='cash'
-    const extra=b.extra||[]
-    guard(Array.isArray(extra)&&extra.length<=40,'Choose up to 40 additional pickups.')
-    guard(!cash||(!extra.length&&!stops.length),'Cash requires a single ride without stops.')
-    const legs=[{time,from,to,stops,minutes,fare,tip}]
+    const cash = b.payment === 'cash'
+    const extra = b.extra || []
+    guard(
+      Array.isArray(extra) && extra.length <= 40,
+      'Choose up to 40 additional pickups.',
+    )
+    guard(
+      !cash || (!extra.length && !stops.length),
+      'Cash requires a single ride without stops.',
+    )
+    const legs = [{ time, from, to, stops, minutes, fare, tip }]
     let back
-    for(const x of extra){
-      guard(Number.isSafeInteger(x.time)&&x.time>time&&x.time<=Date.now()+600*86400000,'Choose additional dates after the first pickup and within 600 days.')
-      if(x.reverse&&!back){
-        let distance=0,duration=stops.length*5
-        for(let i=pts.length-1;i>0;i--){const d=await drive(env,pts[i],pts[i-1]);distance+=d.meters;duration+=d.minutes}
-        const f=(rate?.cents||price(distance))+Math.max(0,stops.length-1)*500
-        back={from:to,to:from,stops:[...stops].reverse(),minutes:duration,fare:f,tip:b.tip==='custom'?tip:Math.round(f*Number(b.tip||0)/100)}
+    for (const x of extra) {
+      guard(
+        Number.isSafeInteger(x.time) &&
+          x.time > time &&
+          x.time <= Date.now() + 600 * 86400000,
+        'Choose additional dates after the first pickup and within 600 days.',
+      )
+      if (x.reverse && !back) {
+        let distance = 0,
+          duration = stops.length * 5
+        for (let i = pts.length - 1; i > 0; i--) {
+          const d = await drive(env, pts[i], pts[i - 1])
+          distance += d.meters
+          duration += d.minutes
+        }
+        const f =
+          (rate?.cents || price(distance)) + Math.max(0, stops.length - 1) * 500
+        back = {
+          from: to,
+          to: from,
+          stops: [...stops].reverse(),
+          minutes: duration,
+          fare: f,
+          tip:
+            b.tip === 'custom'
+              ? tip
+              : Math.round((f * Number(b.tip || 0)) / 100),
+        }
       }
-      legs.push({...x.reverse?back:legs[0],id:uid(),time:x.time})
+      legs.push({ ...(x.reverse ? back : legs[0]), id: uid(), time: x.time })
     }
-    legs.sort((a,b)=>a.time-b.time)
-    for(let i=1;i<legs.length;i++){
-      const prev=legs[i-1]
-      guard(legs[i].time>=prev.time+(prev.minutes+10)*60000,'Your pickup times overlap.')
+    legs.sort((a, b) => a.time - b.time)
+    for (let i = 1; i < legs.length; i++) {
+      const prev = legs[i - 1]
+      guard(
+        legs[i].time >= prev.time + (prev.minutes + 10) * 60000,
+        'Your pickup times overlap.',
+      )
     }
-    const total=legs.reduce((v,l)=>v+l.fare+l.tip,0)
+    const total = legs.reduce((v, l) => v + l.fare + l.tip, 0)
     const confirmed = (
       await db
         .prepare(
@@ -167,11 +225,16 @@ async function bookings(env, me, driver, b) {
           )
       }
     }
-    for(const l of legs.slice(1))for(const item of confirmed){
-      const z=JSON.parse(item.body)
-      guard(l.time>=z.time+(z.minutes+10)*60000||z.time>=l.time+(l.minutes+10)*60000,'An additional pickup is unavailable.')
-    }
-    if (b.op === 'estimate') return answer({ fare, tip, minutes,legs,total })
+    for (const l of legs.slice(1))
+      for (const item of confirmed) {
+        const z = JSON.parse(item.body)
+        guard(
+          l.time >= z.time + (z.minutes + 10) * 60000 ||
+            z.time >= l.time + (l.minutes + 10) * 60000,
+          'An additional pickup is unavailable.',
+        )
+      }
+    if (b.op === 'estimate') return answer({ fare, tip, minutes, legs, total })
     guard(
       !driver && b.authorize === true,
       'Please authorize the quoted fare before continuing.',
@@ -211,10 +274,14 @@ async function bookings(env, me, driver, b) {
       paid: false,
       messages: [],
     }
-    trip.cash=cash
-    trip.total=total
-    trip.songs=await playlist(b.songs||[],env)
-    if(extra.length){trip.extra=legs.slice(1);trip.series=trip.id;trip.legCount=legs.length}
+    trip.cash = cash
+    trip.total = total
+    trip.songs = await playlist(b.songs || [], env)
+    if (extra.length) {
+      trip.extra = legs.slice(1)
+      trip.series = trip.id
+      trip.legCount = legs.length
+    }
     const url = await checkout(env, trip)
     await db
       .prepare('INSERT INTO trips VALUES (?,?,?,?)')
@@ -231,6 +298,31 @@ async function bookings(env, me, driver, b) {
   let original = row.body
   async function write() {
     const body = JSON.stringify(t)
+    if (
+      ['approved', 'charging'].includes(t.status) &&
+      original !== body &&
+      JSON.parse(original).status === 'pending'
+    ) {
+      const lock = await db
+        .prepare(
+          "UPDATE trips SET body=? WHERE id=? AND body=? AND NOT EXISTS (SELECT 1 FROM trips WHERE id<>? AND pickup<? AND pickup+(json_extract(body,'$.minutes')+10)*60000>? AND json_extract(body,'$.status') IN ('approved','charging','on the way','arrived','riding'))",
+        )
+        .bind(
+          body,
+          t.id,
+          original,
+          t.id,
+          t.time + (t.minutes + 10) * 60000,
+          t.time,
+        )
+        .run()
+      guard(
+        lock.meta.changes,
+        'Schedule conflict or ride changed. Refresh and try again.',
+      )
+      original = body
+      return
+    }
     const saved = await db
       .prepare('UPDATE trips SET body=? WHERE id=? AND body=?')
       .bind(body, t.id, original)
@@ -242,38 +334,99 @@ async function bookings(env, me, driver, b) {
     guard(!driver)
     if (t.status === 'setup') {
       guard(t.time > Date.now(), 'Pickup time has passed.')
-      await finalizeSetup(env,t,me,original)
+      await finalizeSetup(env, t, me, original)
     }
     return jsonReply(await list())
   }
-  if(b.op==='rate'){
-    guard(driver&&Number.isSafeInteger(b.cents)&&b.cents>=0&&b.cents<=1000000,'Invalid price')
-    const id=await rateKey(row.owner,t.from,t.to)
-    await db.prepare('INSERT OR REPLACE INTO rates VALUES (?,?)').bind(id,b.cents).run()
+  if (b.op === 'rate') {
+    guard(
+      driver &&
+        Number.isSafeInteger(b.cents) &&
+        b.cents >= 0 &&
+        b.cents <= 1000000,
+      'Invalid price',
+    )
+    const id = await rateKey(row.owner, t.from, t.to)
+    await db
+      .prepare('INSERT OR REPLACE INTO rates VALUES (?,?)')
+      .bind(id, b.cents)
+      .run()
     return jsonReply(await list())
   }
-  if(b.op==='move'){
-    guard(!driver&&['pending','approved'].includes(t.status)&&t.time>Date.now()&&day(t.time)===day(b.time)&&b.time>=Date.now()+1200000,'Choose a future time on the same pickup date.')
-    const conflict=await db.prepare("SELECT id FROM trips WHERE id<>? AND json_extract(body,'$.status') IN ('approved','charging','on the way','arrived','riding') AND pickup<? AND pickup+(json_extract(body,'$.minutes')+10)*60000>? LIMIT 1").bind(t.id,b.time+(t.minutes+10)*60000,b.time).first()
-    guard(!conflict,'Time unavailable.')
-    t.messages.push({driver:false,text:'Pickup time changed. '+clean(b.text,500),time:Date.now()})
-    t.time=b.time
-    guard((await db.prepare('UPDATE trips SET pickup=?,body=? WHERE id=? AND body=?').bind(b.time,JSON.stringify(t),t.id,original).run()).meta.changes,'Refresh and retry.')
+  if (b.op === 'move') {
+    guard(
+      !driver &&
+        ['pending', 'approved'].includes(t.status) &&
+        t.time > Date.now() &&
+        day(t.time) === day(b.time) &&
+        b.time >= Date.now() + 1200000,
+      'Choose a future time on the same pickup date.',
+    )
+    const conflict = await db
+      .prepare(
+        "SELECT id FROM trips WHERE id<>? AND json_extract(body,'$.status') IN ('approved','charging','on the way','arrived','riding') AND pickup<? AND pickup+(json_extract(body,'$.minutes')+10)*60000>? LIMIT 1",
+      )
+      .bind(t.id, b.time + (t.minutes + 10) * 60000, b.time)
+      .first()
+    guard(!conflict, 'Time unavailable.')
+    t.messages.push({
+      driver: false,
+      text: 'Pickup time changed. ' + clean(b.text, 500),
+      time: Date.now(),
+    })
+    t.time = b.time
+    guard(
+      (
+        await db
+          .prepare('UPDATE trips SET pickup=?,body=? WHERE id=? AND body=?')
+          .bind(b.time, JSON.stringify(t), t.id, original)
+          .run()
+      ).meta.changes,
+      'Refresh and retry.',
+    )
     return jsonReply(await list())
   }
-  if(b.op==='cash'){
-    guard(driver&&t.cash&&!t.paid&&t.status==='arrived','Cash can only be logged once at pickup.')
-    t.cashReceived=Date.now();t.paid=true
+  if (b.op === 'cash') {
+    guard(
+      driver && t.cash && !t.paid && t.status === 'arrived',
+      'Cash can only be logged once at pickup.',
+    )
+    t.cashReceived = Date.now()
+    t.paid = true
   } else if (b.op === 'message') {
     guard(!['setup', 'charging', 'refunding'].includes(t.status))
     t.messages.push({ driver, text: clean(b.text, 600), time: Date.now() })
   } else if (b.op === 'cancel') {
-    guard(['pending','approved','on the way','arrived','payment required','refunding','cancel charge'].includes(t.status)&&!t.cashReceived)
-    const late=t.time-Date.now()<86400000&&((t.arrival||Date.now())<=t.time+300000)
-    if(t.status==='cancel charge'||(!driver&&!t.paid&&t.status!=='pending'&&t.status!=='payment required'&&late)){
-      if(t.status!=='cancel charge'){t.status='cancel charge';t.tip=0;await write()}
-      await collect(env,t,write)
-      t.status='canceled';await write()
+    guard(
+      [
+        'pending',
+        'approved',
+        'on the way',
+        'arrived',
+        'payment required',
+        'refunding',
+        'cancel charge',
+      ].includes(t.status) && !t.cashReceived,
+    )
+    const late =
+      t.time - Date.now() < 86400000 &&
+      (t.arrival || Date.now()) <= t.time + 300000
+    if (
+      t.status === 'cancel charge' ||
+      (!driver &&
+        !t.paid &&
+        t.status !== 'pending' &&
+        t.status !== 'payment required' &&
+        late)
+    ) {
+      if (t.status !== 'cancel charge') {
+        t.status = 'cancel charge'
+        t.tip = 0
+        await write()
+      }
+      await collect(env, t, write)
+      t.status = 'canceled'
+      await write()
       return jsonReply(await list())
     }
     if (t.paid) {
@@ -291,7 +444,7 @@ async function bookings(env, me, driver, b) {
     const targets = {
       pending: ['approved', 'declined'],
       charging: ['approved'],
-      approved: b.due&&t.deferred?['approved']:['on the way'],
+      approved: b.due && t.deferred ? ['approved'] : ['on the way'],
       'on the way': ['arrived'],
       arrived: ['riding'],
       riding: ['completed'],
@@ -299,7 +452,7 @@ async function bookings(env, me, driver, b) {
     guard(targets[t.status]?.includes(b.status), 'Refresh this ride')
     if (b.status === 'approved') {
       guard(t.billing?.method && t.consent, 'Card setup required')
-      guard(b.due||t.time > Date.now(), 'Pickup has passed')
+      guard(b.due || t.time > Date.now(), 'Pickup has passed')
       const others = (await list()).filter(
         (o) =>
           o.id !== t.id &&
@@ -315,28 +468,50 @@ async function bookings(env, me, driver, b) {
         ),
         'Schedule conflict',
       )
-      if(t.series&&!b.group&&!t.deferred&&t.status==='pending'){
-        const group=(await list()).filter(x=>x.series===t.series&&x.status==='pending').sort((a,b)=>a.time-b.time)
-        guard(group[0]?.id===t.id,'Approve the earliest pickup first.')
-        for(const leg of group){
-          if(leg.time<=Date.now())continue
-          await bookings(env,me,true,{op:'status',trip:leg.id,status:'approved',group:true})
+      if (t.series && !b.group && !t.deferred && t.status === 'pending') {
+        const group = (await list())
+          .filter((x) => x.series === t.series && x.status === 'pending')
+          .sort((a, b) => a.time - b.time)
+        guard(group[0]?.id === t.id, 'Approve the earliest pickup first.')
+        for (const leg of group) {
+          if (leg.time <= Date.now()) continue
+          try {
+            await bookings(env, me, true, {
+              op: 'status',
+              trip: leg.id,
+              status: 'approved',
+              group: true,
+            })
+          } catch (err) {
+            if (err.message !== 'Schedule conflict' || leg.id === t.id)
+              throw err
+            await bookings(env, me, true, {
+              op: 'status',
+              trip: leg.id,
+              status: 'declined',
+            })
+          }
         }
         return jsonReply(await list())
       }
-      if(t.cash||(t.series&&t.series!==t.id&&!b.due)){
-        t.deferred=!t.cash
-        t.status='approved';await write()
+      if (t.cash || (t.series && t.series !== t.id && !b.due)) {
+        t.deferred = !t.cash
+        t.status = 'approved'
+        await write()
         return jsonReply(await list())
       }
-      if(t.deferred)guard(b.due&&day(t.time)===day(Date.now()),'Payment is due on pickup day.')
+      if (t.deferred)
+        guard(
+          b.due && day(t.time) === day(Date.now()),
+          'Payment is due on pickup day.',
+        )
       if (t.status !== 'charging') {
         t.status = 'charging'
         await write()
       }
       try {
         await collect(env, t, write)
-        t.deferred=false
+        t.deferred = false
       } catch (e) {
         if (
           e.message.startsWith('Payment failed') ||
@@ -348,15 +523,23 @@ async function bookings(env, me, driver, b) {
         throw e
       }
     }
-    if(b.status==='on the way')guard(t.paid||t.cash,'Collect payment before leaving.')
-    if(b.status==='arrived')t.arrival=Date.now()
+    if (b.status === 'on the way')
+      guard(
+        !(await list()).some((x) => x.id !== t.id && underway(x)),
+        'Complete the current ride first.',
+      )
+    if (b.status === 'on the way')
+      guard(t.paid || t.cash, 'Collect payment before leaving.')
+    if (b.status === 'arrived') t.arrival = Date.now()
     if (b.status === 'riding') {
       guard(t.paid === true, 'Payment required before departure')
     }
     t.status = b.status
   }
   await write()
-  if(b.op==='status'&&t.status==='riding')await rideMusic(db,row.owner,t)
-  if(b.op==='status'&&t.status==='completed')await db.prepare('DELETE FROM service WHERE id=2').run()
+  if (b.op === 'status' && t.status === 'riding')
+    await rideMusic(db, row.owner, t)
+  if (b.op === 'status' && t.status === 'completed')
+    await db.prepare('DELETE FROM service WHERE id=2').run()
   return jsonReply(await list())
 }
