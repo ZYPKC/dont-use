@@ -144,131 +144,218 @@ struct SignIn: View {
 struct CarView: View {
     @EnvironmentObject var store:DispatchStore
     @State private var searching=false
+    @State private var conversation:Pickup?
     @State private var ending=false
     @State private var expectedRide:String?
     @State private var expectedSession=""
     private var current:Pickup? {store.trips.first{$0.status=="riding"}}
     private var pickup:Pickup? {store.trips.first{["arrived","on the way"].contains($0.status)}}
-    private var nextRide:Pickup? {store.upcoming}
+    private var unanswered:[Pickup] {
+        store.trips.filter{$0.messages.last?.driver==false}.sorted{($0.messages.last?.time ?? 0)>($1.messages.last?.time ?? 0)}
+    }
     private func hasRider(_ s:Snapshot)->Bool {current != nil || (s.service && !s.people.isEmpty)}
     var body:some View {
         NavigationStack {
-            ScrollView {
-                if let s=store.snapshot {
-                    VStack(alignment:.leading,spacing:16){
-                        HStack {
-                            HStack(spacing:0){
-                                Text("ZYP").foregroundStyle(.white)
-                                Text("KC").foregroundStyle(Color.brandGold)
-                            }.font(.system(size:24,weight:.black,design:.rounded))
-                            Spacer()
-                            Circle().fill(s.service ? Color.green:Color.gray).frame(width:8,height:8)
-                            Text(s.service ? "On duty":"Off duty").font(.subheadline.weight(.medium))
-                        }
-                        if !s.service {
-                            if current == nil {Cover()}
-                            Button("Start Service"){Task{await store.call("service")}}
-                                .buttonStyle(.borderedProminent).foregroundStyle(Color.plum)
-                        }
-                        if hasRider(s) {
-                            VStack(alignment:.leading,spacing:12){
-                                Text("IN THE CAR").font(.caption.bold()).tracking(1.3).foregroundStyle(Color.brandGold)
-                                if let trip=current {
-                                    NavigationLink(destination:TripScreen(id:trip.id)){
-                                        VStack(alignment:.leading,spacing:6){
-                                            Text(trip.name).font(.title2.bold())
-                                            Label(trip.to,systemImage:"mappin.circle.fill").lineLimit(2)
-                                            Text(trip.amount+" · "+trip.payment).font(.subheadline).foregroundStyle(.secondary)
-                                        }.frame(maxWidth:.infinity,alignment:.leading)
-                                    }.buttonStyle(.plain)
-                                } else {
-                                    Text(s.people.count==1 ? "Passenger \(s.people[0])" : "\(s.people.count) passengers").font(.title2.bold())
-                                }
-                                Button {
-                                    expectedRide=current?.id
-                                    expectedSession=s.epoch
-                                    ending=true
-                                } label:{
-                                    Label("End Ride",systemImage:"flag.checkered").font(.headline).frame(maxWidth:.infinity).padding(.vertical,6)
-                                }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum)
-                            }.padding(16).background(Color.panel,in:RoundedRectangle(cornerRadius:20))
-                        } else if s.service && pickup == nil {
-                            NavigationLink(destination:RouteBuilder(walkUp:true)){
-                                Label("Walk-up Ride",systemImage:"figure.walk").font(.headline).frame(maxWidth:.infinity).padding(.vertical,6)
-                            }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum)
-                        }
-                        if let ride=pickup ?? nextRide {
-                            NavigationLink(destination:TripScreen(id:ride.id)){
+            if let s=store.snapshot {
+                ScrollView {
+                    VStack(spacing:12){
+                        if !unanswered.isEmpty {
+                          ScrollView(.horizontal,showsIndicators:false){
+                           HStack(spacing:8){
+                            ForEach(unanswered){first in
+                            Button {conversation=first} label:{
                                 HStack {
-                                    VStack(alignment:.leading,spacing:5){
-                                        Text(ride.status=="arrived" ? "At pickup" : "Next pickup").font(.caption.bold()).foregroundStyle(Color.brandGold)
-                                        Text(ride.name).font(.headline)
-                                        if ride.status=="approved",store.departureID==ride.id {
-                                            Text(store.departureText).font(.subheadline.bold()).foregroundStyle(Color.brandGold)
-                                            if !store.alertWarning.isEmpty {Text(store.alertWarning).font(.caption)}
-                                        }
-                                        Text(ride.date.formatted(date:.abbreviated,time:.shortened)+" · "+ride.payment).font(.subheadline).foregroundStyle(.secondary)
+                                    Image(systemName:"bubble.left.fill")
+                                    VStack(alignment:.leading,spacing:3){
+                                        Text("\(first.name) · Reply needed").font(.subheadline.bold())
+                                        Text(first.messages.last?.text ?? "").font(.subheadline).foregroundStyle(.white).lineLimit(1)
                                     }
                                     Spacer()
+                                    if unanswered.count>1 {Image(systemName:"arrow.left.and.right").accessibilityLabel("Swipe for more messages")}
                                     Image(systemName:"chevron.right")
-                                }.padding().background(Color.panel,in:RoundedRectangle(cornerRadius:18))
+                                }.padding(12).background(Color.brandGold.opacity(0.12),in:RoundedRectangle(cornerRadius:16))
+                            }.containerRelativeFrame(.horizontal)
+                            }
+                           }.scrollTargetLayout()
+                          }.scrollTargetBehavior(.viewAligned)
+                        }
+                        status(s)
+                        if let ride=pickup ?? store.upcoming {
+                            NavigationLink(destination:TripScreen(id:ride.id)){
+                                HStack {
+                                    Label("Next ride",systemImage:"clock").foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(ride.date,style:.time).font(.headline.monospacedDigit())
+                                    Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+                                }.frame(minHeight:44).padding(.horizontal,14).background(Color.panel,in:RoundedRectangle(cornerRadius:14))
                             }.buttonStyle(.plain)
                         }
-                        if s.service {
-                            if !store.musicNotice.isEmpty {Button(store.musicNotice){Task{await store.authorize()}}}
-                            if s.now != nil || !s.queue.isEmpty {PlaybackSummary(state:s)}
-                            Button {searching=true} label:{Label("Search Music",systemImage:"magnifyingglass").font(.headline)}
-                                .frame(maxWidth:.infinity).padding(.vertical,8)
-                        }
-                    }.padding(.horizontal,20).padding(.vertical,12)
+                        PlaybackSummary(state:s)
+                        if hasRider(s) {riders(s)}
+                    }.padding(.horizontal,16).padding(.vertical,8)
                 }
-            }.driverSurface().toolbar(.hidden,for:.navigationBar)
-             .fullScreenCover(isPresented:$searching){SearchScreen()}
-             .confirmationDialog("End this ride and disconnect its passengers?",isPresented:$ending,titleVisibility:.visible){
-                Button("End Ride",role:.destructive){
-                    guard let s=store.snapshot,hasRider(s),s.epoch==expectedSession,current?.id==expectedRide else{return}
-                    let ride=expectedRide,session=expectedSession
-                    Task {await store.endRide(ride,session:session)}
+                .safeAreaInset(edge:.bottom,spacing:0){
+                    HStack(spacing:10){
+                        Button {searching=true} label:{
+                            Label("Search Music",systemImage:"magnifyingglass")
+                                .frame(maxWidth:.infinity,minHeight:50)
+                                .background(Color.panel,in:RoundedRectangle(cornerRadius:15))
+                        }
+                        NavigationLink(destination:RouteBuilder(walkUp:true)){
+                            Label("Zyp Ride",systemImage:"car.fill").frame(maxWidth:.infinity,minHeight:50)
+                                .foregroundStyle(Color.plum).background(Color.brandGold,in:RoundedRectangle(cornerRadius:15))
+                        }.disabled(current != nil || pickup != nil).opacity(current != nil || pickup != nil ? 0.45 : 1)
+                    }.font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                        .padding(.horizontal,16).padding(.vertical,10).background(Color.plum)
+                }
+                .driverSurface().toolbar(.hidden,for:.navigationBar)
+                .sheet(item:$conversation){ride in DriveReply(id:ride.id)}
+                .fullScreenCover(isPresented:$searching){SearchScreen()}
+                .confirmationDialog("End this ride and disconnect its passengers?",isPresented:$ending,titleVisibility:.visible){
+                    Button("End Ride",role:.destructive){
+                        guard let state=store.snapshot,hasRider(state),state.epoch==expectedSession,current?.id==expectedRide else{return}
+                        let ride=expectedRide,session=expectedSession
+                        Task {await store.endRide(ride,session:session)}
+                    }
                 }
             }
         }
     }
+    private func status(_ s:Snapshot)->some View {
+        HStack(spacing:10) {
+            HStack(spacing:0){
+                Text("ZYP").foregroundStyle(.white)
+                Text("KC").foregroundStyle(Color.brandGold)
+            }.font(.system(size:22,weight:.black,design:.rounded))
+            Circle().fill(s.service ? Color.green:Color.gray).frame(width:8,height:8)
+            Text(s.service ? "On duty":"Off duty").font(.subheadline.weight(.medium))
+            Spacer()
+            if hasRider(s) {
+                Button("End Ride"){
+                    expectedRide=current?.id
+                    expectedSession=s.epoch
+                    ending=true
+                }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum)
+            } else if !s.service {
+                Button("Start Service"){Task{await store.call("service")}}
+                    .buttonStyle(.borderedProminent).foregroundStyle(Color.plum)
+            }
+        }.frame(minHeight:44).lineLimit(1).minimumScaleFactor(0.8)
+    }
+    private func riders(_ s:Snapshot)->some View {
+        VStack(alignment:.leading,spacing:6){
+            Text("Current riders").font(.subheadline.bold()).foregroundStyle(.secondary)
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack{
+                    if let ride=current {
+                        NavigationLink(destination:TripScreen(id:ride.id)){Label(ride.name,systemImage:"person.fill")}
+                    }
+                    ForEach(s.people,id:\.self){n in
+                        if current?.direct != false || n != s.people.first {
+                            Label("Rider \(n)",systemImage:"person.fill")
+                        }
+                    }
+                }.font(.subheadline.weight(.medium)).frame(minHeight:38)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
 }
+
+struct DriveReply:View {
+    @EnvironmentObject var store:DispatchStore
+    @Environment(\.dismiss) private var dismiss
+    let id:String
+    @State private var reply=""
+    @State private var sending=false
+    private var ride:Pickup? {store.trips.first{$0.id==id}}
+    var body:some View {
+        NavigationStack {
+            List {
+                ForEach(Array((ride?.messages ?? []).enumerated()),id:\.offset){entry in
+                    VStack(alignment:.leading,spacing:4){
+                        Text(entry.element.driver ? "You" : ride?.name ?? "Rider").font(.caption.bold()).foregroundStyle(Color.brandGold)
+                        Text(entry.element.text)
+                    }
+                }
+                if !store.error.isEmpty {Text(store.error).foregroundStyle(.red)}
+            }.defaultScrollAnchor(.bottom).driverSurface()
+            .safeAreaInset(edge:.bottom){
+                HStack {
+                    TextField("Reply",text:$reply,axis:.vertical).lineLimit(1...4).textFieldStyle(.roundedBorder)
+                    Button("Send"){
+                        sending=true
+                        Task{
+                            await store.call("message",["trip":id,"text":reply])
+                            sending=false
+                            if store.error.isEmpty {dismiss()}
+                        }
+                    }.disabled(sending || reply.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || reply.count>600)
+                }.padding()
+            }
+            .navigationTitle(ride?.name ?? "Messages").navigationBarTitleDisplayMode(.inline)
+            .toolbar{ToolbarItem(placement:.cancellationAction){Button("Close"){dismiss()}}}
+        }
+    }
+}
+
 struct PlaybackSummary:View {
     @EnvironmentObject var store:DispatchStore
     let state:Snapshot
+    @State private var blocking:Track?
+    @State private var expanded=false
     var body:some View {
-        VStack(alignment:.leading,spacing:14) {
+        VStack(alignment:.leading,spacing:10){
+            Text("Now playing").font(.subheadline.bold()).foregroundStyle(Color.brandGold)
             if let t=state.now {
-                HStack(spacing:12) {
-                    AlbumArt(track:t,size:66)
-                    VStack(alignment:.leading,spacing:5) {
-                        Text("NOW PLAYING").font(.caption2.bold()).tracking(1).foregroundStyle(Color.brandGold)
-                        Text(t.title).font(.headline).lineLimit(2)
+                HStack(spacing:12){
+                    AlbumArt(track:t,size:60)
+                    VStack(alignment:.leading,spacing:4){
+                        Text(t.title).font(.headline).lineLimit(1)
                         Text(t.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 ProgressView(value:store.progress).tint(Color.brandGold)
-                HStack {
+                HStack(spacing:6){
                     Button {Task{await store.call("pause",["qid":t.qid ?? ""])}} label:{
-                        Label(state.paused ? "Play":"Pause",systemImage:state.paused ? "play.fill":"pause.fill").frame(maxWidth:.infinity)
+                        Label(state.paused ? "Play":"Pause",systemImage:state.paused ? "play.fill":"pause.fill").frame(maxWidth:.infinity,minHeight:44)
                     }
                     Button {Task{await store.call("skip",["qid":t.qid ?? ""])}} label:{
-                        Label("Skip",systemImage:"forward.end.fill").frame(maxWidth:.infinity)
+                        Label("Skip",systemImage:"forward.end.fill").frame(maxWidth:.infinity,minHeight:44)
                     }
-                }.buttonStyle(.bordered).controlSize(.large)
+                    Button {blocking=t} label:{
+                        Label("Block",systemImage:"nosign").frame(maxWidth:.infinity,minHeight:44)
+                    }.foregroundStyle(.red)
+                }.font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
+            } else {
+                Label("Nothing playing",systemImage:"waveform").font(.callout).foregroundStyle(.secondary).frame(minHeight:44)
             }
-            if let next=state.queue.first {
-                Divider()
-                HStack {
-                    AlbumArt(track:next,size:42)
-                    VStack(alignment:.leading){
-                        Text("UP NEXT").font(.caption2.bold()).tracking(1).foregroundStyle(Color.brandGold)
-                        Text(next.title+" · "+next.artist).font(.subheadline).lineLimit(2)
-                    }
+            if !store.musicNotice.isEmpty {Button(store.musicNotice){Task{await store.authorize()}}.font(.caption)}
+            Divider()
+            HStack {
+                Text("Queue").font(.subheadline.bold())
+                Spacer()
+                if state.queue.count>3 {
+                    Button(expanded ? "Show less":"Show all (\(state.queue.count))"){expanded.toggle()}.font(.subheadline)
                 }
             }
-        }.padding(16).background(Color.panel,in:RoundedRectangle(cornerRadius:20))
+            if state.queue.isEmpty {Text("No songs queued").font(.subheadline).foregroundStyle(.secondary)}
+            ForEach(Array(state.queue.prefix(expanded ? state.queue.count : 3)),id:\.qid){track in
+                HStack(spacing:10){
+                    AlbumArt(track:track,size:38)
+                    VStack(alignment:.leading,spacing:2){
+                        Text(track.title).font(.subheadline.bold()).lineLimit(1)
+                        Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    Button {Task{await store.call("remove",["qid":track.qid ?? ""])}} label:{
+                        Image(systemName:"minus.circle").frame(width:44,height:44)
+                    }.accessibilityLabel("Remove "+track.title)
+                }
+            }
+        }.padding(14).background(Color.panel,in:RoundedRectangle(cornerRadius:20))
+        .confirmationDialog("Permanently block this song?",isPresented:Binding(get:{blocking != nil},set:{if !$0 {blocking=nil}}),titleVisibility:.visible,presenting:blocking){track in
+            Button("Block song",role:.destructive){Task{await store.call("blockSong",["qid":track.qid ?? ""])}}
+        } message:{track in Text(track.title+" · "+track.artist)}
     }
 }
 struct SearchScreen: View {
@@ -280,6 +367,7 @@ struct SearchScreen: View {
             List {
                 if store.snapshot?.service != true {Text("Start service on Drive before playing requests.")}
                 if !store.error.isEmpty {Text(store.error).foregroundStyle(.red)}
+                if store.snapshot?.people.isEmpty==false || store.trips.contains(where:{$0.status=="riding"}) {Text("Your selections play after this ride.").font(.subheadline)}
                 MusicSearch(term:$term)
             }.scrollDismissesKeyboard(.immediately).driverSurface()
              .navigationTitle("Search Music").navigationBarTitleDisplayMode(.inline)
@@ -1005,14 +1093,14 @@ struct RouteBuilder: View {
                 }
                 if !warning.isEmpty {Text(warning).foregroundStyle(.orange)}
                 Button {submit(true)} label:{
-                    Label(walkUp ? "Create walk-up ride" : "Schedule Ride",systemImage:walkUp ? "banknote" : "calendar.badge.plus").frame(maxWidth:.infinity)
+                    Label(walkUp ? "Create Zyp Ride" : "Schedule Ride",systemImage:walkUp ? "banknote" : "calendar.badge.plus").frame(maxWidth:.infinity)
                 }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum).disabled(quote==nil)
                 if !walkUp {Text("Save directly to Schedule. Collect payment at pickup. No link is sent and no card is charged.").font(.footnote).foregroundStyle(.secondary)}
             }.listRowBackground(Color.panel)
         }
         .disabled(working || saved || created)
         .scrollDismissesKeyboard(.immediately)
-        .driverSurface().navigationTitle(walkUp ? "Walk-up Ride" : "Schedule a ride")
+        .driverSurface().navigationTitle(walkUp ? "Zyp Ride" : "Schedule a ride")
         .navigationDestination(isPresented:$collecting){TripScreen(id:requestID)}
         .onChange(of:collecting){_,open in if created && !open {dismiss()}}
         .navigationBarTitleDisplayMode(.inline)

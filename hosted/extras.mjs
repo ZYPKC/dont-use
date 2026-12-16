@@ -126,22 +126,27 @@ async function rideMusic(db, owner, t) {
     if (!r) return
     const s = JSON.parse(r.body)
     if (!s.service || s.trip === t.id) return
+    parkDriverMusic(s)
     const rider = { hash: owner, num: s.number + 1 }
-    const songs = (t.songs || []).map((x) => ({
+    const songs = allowedSongs(s, t.songs || []).map((x) => ({
       ...x,
       num: rider.num,
       qid: uid(),
       playlist: true,
     }))
-    const next = {
-      ...fresh(),
-      trip: t.id,
-      service: true,
-      number: rider.num,
-      people: [rider],
-      now: songs.shift() || null,
-      queue: songs,
-    }
+    const next = t.direct
+      ? { ...s, trip: t.id }
+      : {
+          ...fresh(),
+          personal: s.personal,
+          blockedSongs: s.blockedSongs || [],
+          trip: t.id,
+          service: true,
+          number: rider.num,
+          people: [rider],
+          now: songs.shift() || null,
+          queue: songs,
+        }
     if (
       (
         await db

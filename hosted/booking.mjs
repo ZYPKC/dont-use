@@ -833,7 +833,7 @@ async function bookings(env, me, driver, b) {
     t.status = b.status
   }
   await write()
-  if (b.op === 'status' && t.status === 'riding' && !t.direct)
+  if (b.op === 'status' && t.status === 'riding')
     await rideMusic(db, row.owner, t)
   if (b.op === 'status' && t.status === 'completed')
     await db.prepare('DELETE FROM service WHERE id=2').run()

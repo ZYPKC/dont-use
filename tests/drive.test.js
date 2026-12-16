@@ -1,0 +1,108 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const { DatabaseSync } = require('node:sqlite')
+test('Drive music isolation, queue controls, blocks and scheduled rides', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(fs.readFileSync('hosted/drizzle/0001.sql', 'utf8'))
+  const DB = {
+    prepare(sql) {
+      const stmt = db.prepare(sql)
+      let args = []
+      return {
+        bind(...a) {
+          args = a
+          return this
+        },
+        first() {
+          return stmt.get(...args)
+        },
+        run() {
+          return { meta: stmt.run(...args) }
+        },
+      }
+    },
+  }
+  const env = {
+    DB,
+    DRIVER_DIGEST: require('crypto')
+      .createHash('sha256')
+      .update('driver')
+      .digest('hex'),
+  }
+  const mock = async (url) =>
+    Response.json({
+      data: (url.includes('playlists/')
+        ? ['1', '2', '3']
+        : [url.split('/').pop()]
+      ).map((id) => ({
+        id,
+        type: 'songs',
+        attributes: { name: 'Song ' + id },
+      })),
+    })
+  const code = ['payments', 'extras', 'booking', 'worker']
+    .map((n) => fs.readFileSync('hosted/' + n + '.mjs', 'utf8'))
+    .join('\n')
+    .replace('export default {', 'return {rideMusic,')
+  const app = Function('fetch', code)(mock)
+  const rider = crypto.randomUUID()
+  let epoch
+  async function call(op, fields = {}, driver = true, expected = 200) {
+    const res = await app.fetch(
+      new Request('https://zypkc.com/api', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(driver ? { 'X-Driver-Key': 'driver' } : { 'X-Rider': rider }),
+        },
+        body: JSON.stringify({ op, epoch, ...fields }),
+      }),
+      env,
+    )
+    const body = await res.json()
+    assert.equal(res.status, expected, body.error)
+    if (driver && body.epoch) epoch = body.epoch
+    return body
+  }
+  await call('state')
+  await call('service')
+  const personal = await call('add', { id: '1' })
+  const queued = await call('add', { id: '4' })
+  await call('remove', { qid: queued.queue[0].qid })
+  const joined = await call('join', { intent: 'joinMusic' }, false)
+  assert.equal(joined.now, null)
+  assert.equal(joined.parkedQid, undefined)
+  await call('add', { id: '5' })
+  const song = await call('add', { id: '2' }, false)
+  await call('addPlaylist', { id: 'pl.test' }, false)
+  await call('blockSong', { qid: song.now.qid }, false, 400)
+  const blocked = await call('blockSong', { qid: song.now.qid })
+  assert.equal(blocked.now.id, '1')
+  assert.deepEqual(
+    blocked.queue.map((t) => t.id),
+    ['3'],
+  )
+  await call('blockSong', { qid: song.now.qid }, true, 400)
+  const restored = await call('end')
+  assert.equal(restored.now.qid, personal.now.qid)
+  assert.deepEqual(
+    restored.queue.map((t) => t.id),
+    ['5'],
+  )
+  assert.equal((await call('state', {}, false)).joined, false)
+  await call('add', { id: '2' }, true, 400)
+  await app.rideMusic(DB, 'user', {
+    id: 'a',
+    songs: [{ id: '2' }, { id: '3' }],
+  })
+  assert.equal((await call('state')).now.id, '3')
+  assert.equal((await call('end')).now.id, '1')
+  await app.rideMusic(DB, 'user', { id: 'b', direct: true })
+  assert.equal((await call('state')).now, null)
+  assert.equal((await call('end')).now.id, '1')
+  await call('service')
+  await call('service')
+  await call('add', { id: '2' }, true, 400)
+  db.close()
+})

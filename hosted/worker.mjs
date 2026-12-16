@@ -20,7 +20,27 @@ const fresh = () => ({
   paused: false,
   disabled: false,
   number: 0,
+  trip: null,
+  blockedSongs: [],
+  personal: null,
 })
+function allowedSongs(s, tracks) {
+  const blocked = new Set(s.blockedSongs || [])
+  return tracks.filter((t) => !blocked.has(String(t.id)))
+}
+function parkDriverMusic(s) {
+  if (s.personal) return
+  s.personal = {
+    now: s.now?.num === 0 ? s.now : null,
+    paused: s.paused && s.now?.num === 0,
+    queue: s.queue.filter((t) => t.num === 0),
+  }
+  s.queue = s.queue.filter((t) => t.num !== 0)
+  if (s.now?.num === 0) {
+    s.now = s.queue.shift() || null
+    s.paused = false
+  }
+}
 async function musicData(env, path) {
   const r = await fetch('https://api.music.apple.com/v1/catalog/us/' + path, {
     headers: { Authorization: 'Bearer ' + env.APPLE_AUTH },
@@ -234,6 +254,7 @@ async function serve(req, env) {
       guard(!p?.blocked, 'Disconnected for this ride.')
       if (!p) {
         if (!s.people.some((person) => !person.blocked)) s.disabled = false
+        parkDriverMusic(s)
         p = { hash: me, num: ++s.number }
         s.people.push(p)
       }
@@ -254,18 +275,35 @@ async function serve(req, env) {
             guard(selected.length, 'Track unavailable')
           }
         }
-        const i = s.queue.findIndex((x) => x.playlist)
-        s.queue.splice(
-          i < 0 ? s.queue.length : i,
+        const playable = allowedSongs(s, selected)
+        guard(playable.length, 'Blocked by the driver.')
+        const target = driver && s.personal ? s.personal : s
+        const i = target.queue.findIndex((x) => x.playlist)
+        target.queue.splice(
+          i < 0 ? target.queue.length : i,
           0,
-          ...selected.map((t) => ({
+          ...playable.map((t) => ({
             ...t,
             qid: uid(),
             num: driver ? 0 : p.num,
             playlist: op === 'addPlaylist',
           })),
         )
-        if (!s.now) next()
+        if (target === s && !s.now) next()
+      } else if (op === 'blockSong') {
+        guard(driver && s.now && s.now.qid === b.qid)
+        s.blockedSongs = [
+          ...new Set([...(s.blockedSongs || []), String(s.now.id)]),
+        ]
+        s.queue = allowedSongs(s, s.queue)
+        if (s.personal) {
+          s.personal.queue = allowedSongs(s, s.personal.queue)
+          if (s.personal.now?.id === s.now.id) {
+            s.personal.now = null
+            s.personal.paused = false
+          }
+        }
+        next()
       } else if (['pause', 'skip', 'finished'].includes(op)) {
         if (op === 'finished') guard(driver)
         guard(s.now && s.now.qid === b.qid && (driver || s.now.num === p.num))
@@ -280,12 +318,19 @@ async function serve(req, env) {
         if (op === 'up') s.queue.splice(Math.max(0, i - 1), 0, item)
       } else {
         guard(driver)
-        if (op === 'service' || op === 'end')
+        if (op === 'service' || op === 'end') {
+          const restore = op === 'end' && s.service ? s.personal : null
           Object.assign(s, fresh(), {
             number: s.number,
+            blockedSongs: s.blockedSongs || [],
             service: op === 'end' ? s.service : !s.service,
           })
-        else if (op === 'disable') {
+          if (restore) {
+            s.queue = allowedSongs(s, restore.queue)
+            s.now = restore.now || s.queue.shift() || null
+            s.paused = !!restore.paused
+          }
+        } else if (op === 'disable') {
           guard(
             s.people.some((person) => !person.blocked),
             'No connected passengers.',
@@ -298,6 +343,11 @@ async function serve(req, env) {
           if (!s.people.some((person) => !person.blocked)) s.disabled = false
           s.queue = s.queue.filter((x) => x.num !== b.num)
           if (s.now?.num === b.num) next()
+          if (!s.trip && !s.people.some((x) => !x.blocked) && s.personal) {
+            Object.assign(s, s.personal)
+            s.personal = null
+            if (!s.now) next()
+          }
         } else throw Error('Unknown action')
       }
     }
@@ -313,7 +363,7 @@ async function serve(req, env) {
             .bind(JSON.stringify(s))
       if (!(await q.run()).meta.changes) continue
     }
-    const joined = !!p && !p.blocked
+    const joined = !!p && !p.blocked && s.people.includes(p)
     return answer({
       service: s.service,
       joinEpoch: !driver && s.service && !p?.blocked ? s.epoch : undefined,
@@ -332,7 +382,10 @@ async function serve(req, env) {
           }
         : {}),
       ...(driver
-        ? { people: s.people.filter((p) => !p.blocked).map((p) => p.num) }
+        ? {
+            parkedQid: s.personal?.now?.qid,
+            people: s.people.filter((p) => !p.blocked).map((p) => p.num),
+          }
         : {}),
     })
   }

@@ -51,6 +51,7 @@ struct Snapshot: Decodable {
     let queue: [Track]
     let people: [Int]
     let now: Track?
+    let parkedQid:String?
     let songs: [Track]?
 }
 struct FareQuote:Decodable {
@@ -149,6 +150,7 @@ final class DispatchStore: NSObject, ObservableObject {
     private var lastPause:Bool?
     private var pendingFinish:String?
     private var observing:Task<Void,Never>?
+    private var parkedPosition:(id:String,seconds:Double)?
     private var lastPosition:Double=0
     private var trackLength:Double=0
     private var sawItem=false
@@ -280,6 +282,10 @@ final class DispatchStore: NSObject, ObservableObject {
         wasPlaying=false
     }
     private func sync(_ s:Snapshot) {
+        if s.parkedQid==identity && !identity.isEmpty {
+            parkedPosition=(identity,lastPosition)
+        }
+        if !s.service {parkedPosition=nil}
         if let session=pendingEnd {
             if s.epoch==session {reset();return}
             pendingEnd=nil
@@ -297,10 +303,18 @@ final class DispatchStore: NSObject, ObservableObject {
             observing?.cancel()
             lastPosition=0;progress=0;sawItem=false;trackLength=(track.durationMs ?? 0)/1000
             guest.setQueue(with:[track.id])
+            let resume=parkedPosition?.id==q ? parkedPosition?.seconds : nil
+            if s.parkedQid==nil {parkedPosition=nil}
             observing=Task { [weak self] in
+                var seek=resume
                 while !Task.isCancelled {
                     do {try await Task.sleep(for:.milliseconds(400))} catch {return}
                     guard let self,self.identity==q else{return}
+                    if let seconds=seek,seconds>0,self.guest.playbackState == .playing,
+                       self.guest.nowPlayingItem?.playbackStoreID==track.id {
+                        self.guest.currentPlaybackTime=seconds
+                        seek=nil
+                    }
                     self.checkPlayback()
                 }
             }
