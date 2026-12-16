@@ -9,6 +9,8 @@ struct Track: Decodable {
     let id: String
     let title: String
     let artist: String
+    let artwork:String?
+    let durationMs:Double?
     let qid: String?
     let num: Int?
 }
@@ -21,10 +23,11 @@ struct Pickup: Decodable, Identifiable {
     let id, name, from, to, phone, email, status: String
     let count, minutes, fare, tip: Int
     let paid: Bool
-    let cash,deferred: Bool?
+    let cash,deferred,direct: Bool?
+    let paymentURL:String?
     let series: String?
     let legCount: Int?
-    var payment: String {cash == true ? (paid ? "Cash received":"Cash due") : paid ? "Paid" : deferred == true ? "Due on pickup day":"Unpaid"}
+    var payment: String {direct == true && !paid ? "Collect at pickup" : cash == true ? (paid ? "Cash received":"Cash due") : paid ? "Paid" : deferred == true ? "Due on pickup day":"Unpaid"}
     var approval: String {cash == true ? "Approve for cash" : series != nil ? "Approve series · first charge "+amount : "Approve and charge "+amount}
     let time: Double
     let stops: [String]
@@ -39,6 +42,13 @@ struct Snapshot: Decodable {
     let people: [Int]
     let now: Track?
     let songs: [Track]?
+}
+struct FareQuote:Decodable {
+    let geometry:[[[Double]]]
+    let miles:Double
+    let total,minutes:Int
+    let standing:Bool
+    var amount:String {String(format:"$%.2f",Double(total)/100)}
 }
 struct TripList: Decodable { let trips: [Pickup] }
 enum Vault {
@@ -94,12 +104,19 @@ final class DispatchStore: NSObject, ObservableObject {
     private var identity="",epoch="",heard=false,wasPlaying=false
     private var lastPause:Bool?
     private var pendingFinish:String?
+    private var observing:Task<Void,Never>?
+    private var lastPosition:Double=0
+    private var trackLength:Double=0
+    private var sawItem=false
+    private var finishInFlight=false
+    @Published var progress:Double=0
     private var tick=0
     private let personal=MPMusicPlayerController.systemMusicPlayer
     private let guest=MPMusicPlayerController.applicationMusicPlayer
     override init() {
         super.init()
         guest.beginGeneratingPlaybackNotifications()
+        NotificationCenter.default.addObserver(self,selector:#selector(changed),name:.MPMusicPlayerControllerNowPlayingItemDidChange,object:guest)
         NotificationCenter.default.addObserver(self,selector:#selector(changed),name:.MPMusicPlayerControllerPlaybackStateDidChange,object:guest)
     }
     func authorize() async {
@@ -120,7 +137,7 @@ final class DispatchStore: NSObject, ObservableObject {
         if !key.isEmpty { await connect(key) }
         while !Task.isCancelled {
             if connected && !busy {
-                if let q=pendingFinish {await call("finished",["qid":q])}
+                if pendingFinish != nil {await finishTrack()}
                 else {await call("state")}
                 if tick % 30 == 0 {await call("due")}
                 if tick % 4 == 0 {await call("trips");await shareLocation()}
@@ -128,6 +145,22 @@ final class DispatchStore: NSObject, ObservableObject {
             }
             try? await Task.sleep(for:.seconds(2))
         }
+    }
+    func dispatchRequest<T:Decodable>(_ op:String,_ fields:[String:Any],as type:T.Type) async throws -> T {
+        var request=URLRequest(url:URL(string:"https://zypkc.com/api")!)
+        request.httpMethod="POST"
+        request.timeoutInterval=35
+        request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        request.setValue(key,forHTTPHeaderField:"X-Driver-Key")
+        var data=fields
+        data["op"]=op
+        request.httpBody=try JSONSerialization.data(withJSONObject:data)
+        let (bytes,response)=try await URLSession.shared.data(for:request)
+        guard (response as? HTTPURLResponse)?.statusCode==200 else{
+            let problem=try? JSONSerialization.jsonObject(with:bytes) as? [String:Any]
+            throw NSError(domain:"ZYPKC",code:1,userInfo:[NSLocalizedDescriptionKey:problem?["error"] as? String ?? "Check your connection and try again."])
+        }
+        return try JSONDecoder().decode(type,from:bytes)
     }
     func call(_ op:String,_ args:[String:Any]=[:]) async {
         if busy && op=="state" {return}
@@ -159,7 +192,7 @@ final class DispatchStore: NSObject, ObservableObject {
             if op=="gps" || op=="due" {return}
             if contactRequest {
                 contacts=try JSONDecoder().decode(ContactList.self,from:data).contacts
-            } else if ["trips","message","status","cancel","request","cash","rate"].contains(op) {
+            } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout"].contains(op) {
                 trips=try JSONDecoder().decode(TripList.self,from:data).trips.sorted{$0.time<$1.time}
                 if op=="status" || op=="cancel" {locator.stopUpdatingLocation()}
             } else {
@@ -174,6 +207,7 @@ final class DispatchStore: NSObject, ObservableObject {
         } catch {self.error=error.localizedDescription;if contactRequest {contactError=self.error}}
     }
     private func reset() {
+        observing?.cancel();progress=0
         pendingFinish=nil;identity="";lastPause=nil;heard=false
         guest.stop()
         if wasPlaying {personal.play()}
@@ -183,14 +217,23 @@ final class DispatchStore: NSObject, ObservableObject {
         if s.epoch != epoch {if !epoch.isEmpty {reset()};epoch=s.epoch}
         UIApplication.shared.isIdleTimerDisabled=s.service
         guard let track=s.now,let q=track.qid else {
-            if !identity.isEmpty {identity="";heard=false;lastPause=nil;guest.stop()}
+            if !identity.isEmpty {observing?.cancel();progress=0;pendingFinish=nil;identity="";heard=false;lastPause=nil;guest.stop()}
             return
         }
         guard MusicAuthorization.currentStatus == .authorized else {musicNotice="Enable Apple Music for playback.";return}
         if q != identity {
             if personal.playbackState == .playing {wasPlaying=true;personal.pause()}
             identity=q;heard=false;lastPause=nil;pendingFinish=nil
+            observing?.cancel()
+            lastPosition=0;progress=0;sawItem=false;trackLength=(track.durationMs ?? 0)/1000
             guest.setQueue(with:[track.id])
+            observing=Task { [weak self] in
+                while !Task.isCancelled {
+                    do {try await Task.sleep(for:.milliseconds(400))} catch {return}
+                    guard let self,self.identity==q else{return}
+                    self.checkPlayback()
+                }
+            }
             guest.repeatMode = .none
         }
         if lastPause != s.paused {
@@ -200,9 +243,34 @@ final class DispatchStore: NSObject, ObservableObject {
     }
     func retryAudio(){identity="";if let s=snapshot {sync(s)}}
     @objc private func changed() {
-        if guest.playbackState == .playing {heard=true}
-        if heard && lastPause==false && guest.playbackState == .stopped && !identity.isEmpty {
-            heard=false;pendingFinish=identity
+        Task { [weak self] in self?.checkPlayback() }
+    }
+    private func checkPlayback(){
+        guard !identity.isEmpty, lastPause==false,pendingFinish==nil else{return}
+        let item=guest.nowPlayingItem
+        let state=guest.playbackState
+        let time=guest.currentPlaybackTime
+        if let active=item,active.playbackDuration>0 {
+            trackLength=active.playbackDuration
+            sawItem=true
         }
+        let nearEnd=trackLength>0 && lastPosition>=max(trackLength-1.5,trackLength*0.9)
+        if state == .playing {
+            if time.isFinite && time>0 {
+                heard=true
+                lastPosition=time
+                if trackLength>0 {progress=min(1,time/trackLength)}
+            }
+            return
+        }
+        guard heard, state == .stopped || (state == .paused && (nearEnd || (sawItem && item == nil))) else{return}
+        pendingFinish=identity
+        Task {await finishTrack()}
+    }
+    private func finishTrack() async {
+        guard !finishInFlight,let q=pendingFinish,q==identity else{return}
+        finishInFlight=true
+        defer{finishInFlight=false}
+        await call("finished",["qid":q])
     }
 }

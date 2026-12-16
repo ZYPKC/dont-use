@@ -87,8 +87,14 @@ struct CarView: View {
                     if s.service {
                         Section("Now playing") {
                             if let t=s.now {
-                                Text(t.title).font(.title2.bold()).foregroundStyle(Color.white)
-                                Text(t.artist)
+                                HStack(spacing:16){
+                                    AlbumArt(track:t,size:92)
+                                    VStack(alignment:.leading,spacing:7){
+                                        Text(t.title).font(.title3.bold()).lineLimit(2)
+                                        Text(t.artist).font(.subheadline).foregroundStyle(.secondary)
+                                        ProgressView(value:store.progress).tint(Color.brandGold)
+                                    }
+                                }.padding(.vertical,8)
                                 HStack {
                                     Button(s.paused ? "Play":"Pause"){Task{await store.call("pause",["qid":t.qid ?? ""])}}
                                     Button("Skip"){Task{await store.call("skip",["qid":t.qid ?? ""])}}
@@ -105,7 +111,10 @@ struct CarView: View {
                         Section("Up next") {
                             ForEach(s.queue,id:\.qid){t in
                                 VStack(alignment:.leading){
-                                    Text(t.title+" · "+t.artist)
+                                    HStack(spacing:12){
+                                        AlbumArt(track:t,size:44)
+                                        VStack(alignment:.leading){Text(t.title).font(.headline);Text(t.artist).font(.caption).foregroundStyle(.secondary)}
+                                    }
                                     HStack{
                                         Button("Move up"){Task{await store.call("up",["qid":t.qid ?? ""])}}
                                         Button("Remove",role:.destructive){Task{await store.call("remove",["qid":t.qid ?? ""])}}
@@ -140,7 +149,7 @@ struct Schedule: View {
     var body: some View {
         NavigationStack {
             List {
-                NavigationLink("Prepare a route",destination:RouteBuilder())
+                NavigationLink(destination:RouteBuilder()){Label("Schedule a ride",systemImage:"calendar.badge.plus").foregroundStyle(Color.brandGold)}
                 if store.trips.isEmpty {Text("No ride requests yet.")}
                 ForEach(store.trips) { t in
                     NavigationLink(destination:TripScreen(id:t.id)) {
@@ -156,44 +165,104 @@ struct Schedule: View {
         }
     }
 }
-struct MusicResults: Decodable {
-    var songs:[Track]
-    var playlists:[Track]
+struct AlbumArt: View {
+    let track:Track
+    var size:CGFloat=54
+    var artist=false
+    var body:some View {
+        AsyncImage(url:track.artwork.flatMap {URL(string:$0)}) { image in
+            image.resizable().scaledToFill()
+        } placeholder:{
+            LinearGradient(colors:[Color.purple.opacity(0.5),Color.panel],startPoint:.topLeading,endPoint:.bottomTrailing)
+                .overlay(Image(systemName:artist ? "person.fill":"music.note").foregroundStyle(Color.brandGold))
+        }.frame(width:size,height:size)
+            .clipShape(RoundedRectangle(cornerRadius:artist ? size/2:size*0.16))
+    }
+}
+struct MusicRow: View {
+    let track:Track
+    let kind:String
+    var body:some View {
+        HStack(spacing:13){
+            AlbumArt(track:track,artist:kind=="Artist")
+            VStack(alignment:.leading,spacing:4){
+                Text(track.title).font(.headline).foregroundStyle(.white).lineLimit(2)
+                Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Image(systemName:kind=="Song" ? "plus.circle.fill":"chevron.right")
+                .font(.title3).foregroundStyle(Color.brandGold)
+        }.contentShape(Rectangle()).padding(.vertical,4)
+    }
+}
+struct MusicResults:Decodable {
+    let songs:[Track]?
+    let playlists:[Track]?
+    let artists:[Track]?
 }
 struct MusicSearch: View {
     @FocusState private var focused:Bool
     @EnvironmentObject var store:DispatchStore
     @Binding var term:String
-    @State private var matches=MusicResults(songs:[],playlists:[])
+    @State private var kind="Song"
+    @State private var selected:Track?
+    @State private var rows:[Track]=[]
     @State private var note=""
     @State private var adding=false
+    private var query:String {term.trimmingCharacters(in:.whitespacesAndNewlines)}
+    private var signature:String {kind+"|"+query+"|"+(selected?.id ?? "")}
     var body:some View {
-        Section("Apple Music") {
-            TextField("Song, artist or playlist",text:$term)
-                .focused($focused).onAppear{focused=true}
-                .autocorrectionDisabled()
-                .task(id:term){await search(term)}
-            if term.trimmingCharacters(in:.whitespacesAndNewlines).count>=2 && !note.isEmpty { Text(note).font(.caption) }
-        }
-        if term.trimmingCharacters(in:.whitespacesAndNewlines).count>=2 && !matches.playlists.isEmpty {
-            Section("Apple Music playlists") {
-                ForEach(matches.playlists,id:\.id){p in
-                    Button {queue(p,"addPlaylist")} label:{
-                        Label(p.title+" · "+p.artist,systemImage:"music.note.list")
-                    }.disabled(adding || store.snapshot?.service != true)
+        Section {
+            HStack {
+                Image(systemName:"magnifyingglass").foregroundStyle(Color.brandGold)
+                TextField("Search "+kind.lowercased()+"s",text:$term)
+                    .focused($focused).autocorrectionDisabled().submitLabel(.search)
+                if !term.isEmpty {
+                    Button {term="";focused=true} label:{Image(systemName:"xmark.circle.fill")}
+                        .buttonStyle(.plain).accessibilityLabel("Clear search")
                 }
+            }.padding(.vertical,6)
+            Picker("Search by",selection:$kind){
+                ForEach(["Song","Artist","Playlist"],id:\.self){Text($0)}
+            }.pickerStyle(.segmented)
+        }.listRowBackground(Color.panel)
+        .onAppear{focused=true}
+        .onChange(of:term){_,_ in selected=nil;rows=[]}
+        .onChange(of:kind){_,_ in selected=nil;rows=[]}
+        .task(id:signature){await search(signature)}
+        if query.count>=2 {
+            if let choice=selected {
+                Section {
+                    Button {selected=nil} label:{Label("Back to results",systemImage:"chevron.left")}
+                    HStack(spacing:16){
+                        AlbumArt(track:choice,size:92,artist:kind=="Artist")
+                        VStack(alignment:.leading,spacing:6){
+                            Text(choice.title).font(.title3.bold())
+                            Text(kind=="Artist" ? "Top songs":choice.artist).foregroundStyle(.secondary)
+                        }
+                    }
+                    if kind=="Playlist" && !rows.isEmpty {
+                        Button("Add playlist · \(rows.count) songs"){queue(choice,"addPlaylist")}
+                            .disabled(adding || store.snapshot?.service != true)
+                    }
+                }.listRowBackground(Color.panel)
             }
-        }
-        if term.trimmingCharacters(in:.whitespacesAndNewlines).count>=2 && !matches.songs.isEmpty {
-            Section("Songs") {
-                ForEach(matches.songs,id:\.id){t in
-                    Button(t.title+" · "+t.artist){queue(t,"add")}.disabled(adding || store.snapshot?.service != true)
-                }
+            if !note.isEmpty {Text(note).foregroundStyle(Color.brandGold).font(.callout).listRowBackground(Color.clear)}
+            if !rows.isEmpty {
+                Section(selected == nil ? kind+"s":"Songs") {
+                    ForEach(Array(rows.enumerated()),id:\.offset){ entry in
+                        Button {
+                            focused=false
+                            if selected==nil && kind != "Song" {rows=[];selected=entry.element}
+                            else {queue(entry.element,"add")}
+                        } label:{MusicRow(track:entry.element,kind:selected == nil ? kind:"Song")}
+                        .disabled(adding || ((selected != nil || kind=="Song") && store.snapshot?.service != true))
+                    }
+                }.listRowBackground(Color.panel)
             }
         }
     }
     func queue(_ item:Track,_ op:String) {
-        focused=false
         adding=true
         Task {
             await store.call(op,["id":item.id])
@@ -201,10 +270,8 @@ struct MusicSearch: View {
             adding=false
         }
     }
-    func search(_ input:String) async {
-        matches=MusicResults(songs:[],playlists:[])
-        note=""
-        let query=input.trimmingCharacters(in:.whitespacesAndNewlines)
+    func search(_ requestID:String) async {
+        rows=[];note=""
         guard query.count>=2 else{return}
         do {
             try await Task.sleep(for:.milliseconds(260))
@@ -213,12 +280,16 @@ struct MusicSearch: View {
             request.httpMethod="POST"
             request.setValue("application/json",forHTTPHeaderField:"Content-Type")
             request.setValue(UUID().uuidString.lowercased(),forHTTPHeaderField:"X-Rider")
-            request.httpBody=try JSONEncoder().encode(["op":"catalog","term":query])
+            let op=selected == nil ? "catalog" : kind=="Artist" ? "artistSongs":"playlistTracks"
+            request.httpBody=try JSONEncoder().encode(["op":op,"term":query,"kind":kind,"id":selected?.id ?? ""])
             let (data,_)=try await URLSession.shared.data(for:request)
-            guard !Task.isCancelled,term==input else{return}
-            matches=try JSONDecoder().decode(MusicResults.self,from:data)
-            note=matches.playlists.isEmpty && matches.songs.isEmpty ? "No matches" : "Tap a song or playlist to add it."
-        } catch {if !Task.isCancelled && term==input {note="Music search unavailable. Try again."}}
+            guard !Task.isCancelled,signature==requestID else{return}
+            let result=try JSONDecoder().decode(MusicResults.self,from:data)
+            if selected != nil || kind=="Song" {rows=result.songs ?? []}
+            else if kind=="Artist" {rows=result.artists ?? []}
+            else {rows=result.playlists ?? []}
+            note=rows.isEmpty ? "No matches":""
+        } catch {if !Task.isCancelled && signature==requestID {note="Music search unavailable. Try again."}}
     }
 }
 struct PeopleView: View {
@@ -248,7 +319,7 @@ struct PeopleView: View {
                         if !c.address.isEmpty {Text(c.address)}
                         if !c.notes.isEmpty {Text(c.notes).foregroundStyle(.secondary)}
                         Button(c.revision.isEmpty ? "Save contact":"Edit customer"){editing=c}
-                        NavigationLink("Prepare ride",destination:RouteBuilder(pickup:c.address))
+                        NavigationLink("Schedule a ride",destination:RouteBuilder(contact:c))
                         ForEach(store.trips.filter{String($0.phone.suffix(10))==c.number}){r in
                             NavigationLink(r.date.formatted()+" · "+r.status,destination:TripScreen(id:r.id))
                         }
@@ -345,16 +416,28 @@ struct TripScreen: View {
                     request.transportType = .automobile
                     route=try? await MKDirections(request:request).calculate().routes.first
                 }
+                if t.direct == true && !t.paid && ["approved","on the way","arrived"].contains(t.status){
+                    Section("Collect at pickup"){
+                        if let value=t.paymentURL,let url=URL(string:value){
+                            PaymentCode(value:value)
+                            ShareLink(item:url){Label("Share secure checkout",systemImage:"square.and.arrow.up")}
+                            Button("Check Stripe payment"){Task{await store.call("checkPayment",["trip":id])}}
+                        }else{
+                            Button("Create Stripe payment QR · "+t.amount){Task{await store.call("pickupCheckout",["trip":id])}}
+                            Text(t.stops.isEmpty ? "You can also record cash when you arrive.":"Card payment required for rides with stops.").font(.caption)
+                        }
+                    }
+                }
                 Section("Ride controls"){
                     if t.status=="pending" {
                         if let count=t.legCount {Text("Series of "+String(count)+" rides. Approve from the earliest pickup. Later fares are due on each pickup day.")}
                         Button(t.approval){confirm=true}
                         Button("Decline",role:.destructive){change("declined")}
                     }
-                    if t.status=="approved" { Button("Head to pickup"){change("on the way")}.disabled(!t.paid && t.cash != true) }
+                    if t.status=="approved" { Button("Head to pickup"){change("on the way")}.disabled(!t.paid && t.cash != true && t.direct != true) }
                     if t.status=="charging" {Button("Check payment"){change("approved")}}
                     if t.status=="payment required" {Text("Payment failed. Ask for a new booking before departure.")}
-                    if t.status=="arrived" && t.cash == true && !t.paid {
+                    if t.status=="arrived" && (t.cash == true || (t.direct == true && t.stops.isEmpty && t.paymentURL==nil)) && !t.paid {
                         Button("Record "+t.amount+" in cash"){recordCash=true}
                             .confirmationDialog("Cash received?",isPresented:$recordCash){
                                 Button("Confirm cash received"){Task{await store.call("cash",["trip":id])}}
@@ -449,35 +532,131 @@ struct AddressPicker: View {
         }
     }
 }
+struct PaymentCode:View {
+    let value:String
+    var image:UIImage?{
+        let filter=CIFilter.qrCodeGenerator()
+        filter.message=Data(value.utf8)
+        guard let output=filter.outputImage,let cg=CIContext().createCGImage(output,from:output.extent) else{return nil}
+        return UIImage(cgImage:cg)
+    }
+    var body:some View {
+        if let image {Image(uiImage:image).interpolation(.none).resizable().scaledToFit().padding().background(.white)}
+    }
+}
+struct FareMap:View {
+    let quote:FareQuote
+    var path:[CLLocationCoordinate2D] {
+        quote.geometry.flatMap{$0}.compactMap { point in
+            guard point.count==2 else{return nil}
+            return CLLocationCoordinate2D(latitude:point[0],longitude:point[1])
+        }
+    }
+    var body:some View {
+        let points=path
+        if let start=points.first,let end=points.last {
+            Map(interactionModes:[]) {
+                MapPolyline(coordinates:points).stroke(.purple,lineWidth:5)
+                Marker("Pickup",coordinate:start).tint(.green)
+                Marker("Drop-off",coordinate:end).tint(.red)
+            }.frame(height:225).clipShape(RoundedRectangle(cornerRadius:16))
+        }
+    }
+}
 struct RouteBuilder: View {
-    @State var pickup=""
-    @State var destination=""
-    @State var stops:[String]=[]
-    @State var time=Date().addingTimeInterval(3600)
-    var link:URL? {
-        let f=DateFormatter()
-        f.locale=Locale(identifier:"en_US_POSIX")
-        f.timeZone=TimeZone(identifier:"America/Chicago")
-        f.dateFormat="yyyy-MM-dd'T'HH:mm"
-        let data:[String:Any]=["from":pickup,"to":destination,"stops":stops,"pickup":f.string(from:time),"count":"1"]
-        guard let json=try? JSONSerialization.data(withJSONObject:data),let fragment=String(decoding:json,as:UTF8.self).addingPercentEncoding(withAllowedCharacters:.alphanumerics) else{return nil}
-        return URL(string:"https://zypkc.com/book#"+fragment)
+    @EnvironmentObject var store:DispatchStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var customer:DriverContact
+    @State private var pickup:String
+    @State private var destination=""
+    @State private var stops:[String]=[]
+    @State private var time=Date().addingTimeInterval(3600)
+    @State private var count=1
+    @State private var working=false
+    @State private var quote:FareQuote?
+    @State private var warning=""
+    @State private var requestID=UUID().uuidString.lowercased()
+    @State private var saved=false
+    init(contact:DriverContact=DriverContact()){
+        _customer=State(initialValue:contact)
+        _pickup=State(initialValue:contact.address)
+    }
+    var fields:[String:Any] {
+        ["name":customer.name,"phone":customer.phone,"email":customer.email,"from":pickup,"to":destination,"stops":stops,"count":count,"time":Int(time.timeIntervalSince1970)*1000,"requestId":requestID]
+    }
+    var inputs:[String] {
+        [pickup,destination,customer.phone,customer.name,String(count),String(time.timeIntervalSince1970)]+stops
     }
     var body:some View {
         Form {
+            Section("Rider"){
+                if !store.contacts.isEmpty {
+                    Menu("Select a saved customer"){
+                        ForEach(store.contacts){c in Button(c.name+" · "+c.phone){customer=c;pickup=c.address}}
+                    }
+                }
+                TextField("Customer name",text:$customer.name).textContentType(.name)
+                TextField("Phone",text:$customer.phone).keyboardType(.phonePad)
+                Stepper("Passengers · \(count)",value:$count,in:1...4)
+            }
             Section("Route") {
                 AddressPicker(label:"Pickup",value:$pickup)
                 ForEach(stops.indices,id:\.self){i in AddressPicker(label:"Stop",value:$stops[i])}
                 if stops.count<8 {Button("Add stop"){stops.append("")}}
                 if !stops.isEmpty {Button("Remove last stop"){stops.removeLast()}}
                 AddressPicker(label:"Destination",value:$destination)
-                DatePicker("Pickup time",selection:$time)
-            }
-            if let url=link,!pickup.isEmpty,!destination.isEmpty,!stops.contains("") {
-                Section("Rider reviews the route and supplies payment"){
-                    ShareLink(item:url){Label("Share private booking link",systemImage:"square.and.arrow.up")}
+                VStack(alignment:.leading,spacing:8){
+                    Text("Pickup · Central time").font(.subheadline)
+                    DatePicker("Pickup",selection:$time).labelsHidden().environment(\.timeZone,TimeZone(identifier:"America/Chicago")!)
                 }
             }
-        }.driverSurface().navigationTitle("Prepare route")
+            Section {
+                Button {submit(false)} label:{
+                    Label(working ? "Please wait…":"Estimate Fare",systemImage:"map").frame(maxWidth:.infinity)
+                }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum)
+                if let q=quote {
+                    VStack(alignment:.leading,spacing:6){
+                        FareMap(quote:q)
+                        HStack{
+                            Text("Total").font(.title3.bold())
+                            Spacer()
+                            Text(q.amount).font(.largeTitle.bold()).foregroundStyle(Color.brandGold)
+                        }
+                        if q.standing {Text("Standing fare applied")}
+                    }
+                }
+                if !warning.isEmpty {Text(warning).foregroundStyle(.orange)}
+                Button {submit(true)} label:{
+                    Label("Schedule Ride",systemImage:"calendar.badge.plus").frame(maxWidth:.infinity)
+                }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum).disabled(quote==nil)
+                Text("Save directly to Schedule. Collect payment at pickup. No link is sent and no card is charged.").font(.footnote).foregroundStyle(.secondary)
+            }.listRowBackground(Color.panel)
+        }
+        .disabled(working || saved)
+        .scrollDismissesKeyboard(.immediately)
+        .driverSurface().navigationTitle("Schedule a ride")
+        .navigationBarTitleDisplayMode(.inline)
+        .task{await store.call("contacts")}
+        .onChange(of:inputs){_,_ in quote=nil;warning="";requestID=UUID().uuidString.lowercased()}
+        .alert("Ride scheduled",isPresented:$saved){Button("Done"){dismiss()}} message:{Text(customer.name+" · "+time.formatted())}
+    }
+    func submit(_ save:Bool){
+        guard !working else{return}
+        guard !pickup.isEmpty,!destination.isEmpty,!stops.contains("") else{warning="Complete the pickup, stops and destination.";return}
+        working=true;warning=""
+        Task {
+            defer{working=false}
+            do {
+                var body=fields
+                if save, let quote {
+                    body["total"]=quote.total
+                    let reply=try await store.dispatchRequest("scheduleRide",body,as:TripList.self)
+                    store.trips=reply.trips.sorted{$0.time<$1.time}
+                    saved=true
+                }else{
+                    quote=try await store.dispatchRequest("estimate",body,as:FareQuote.self)
+                }
+            }catch {warning=error.localizedDescription}
+        }
     }
 }
