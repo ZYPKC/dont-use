@@ -152,6 +152,7 @@ async function serve(req, env) {
   const sid = req.headers.get('X-Rider')
   guard(driver || /^[a-f0-9-]{36}$/.test(sid || ''))
   const me = driver ? 'driver' : await digest(sid)
+  if (op === 'transactions') return transactions(env, me, driver, b)
   if (op === 'contacts' || op === 'saveContact') {
     guard(driver)
     return contacts(db, b)

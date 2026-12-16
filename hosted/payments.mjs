@@ -31,27 +31,80 @@ async function stripe(env, path, params, idem) {
   }
   // Refund objects omit livemode. Bind them to the verified payment instead.
   if (
-    path === 'refunds' &&
+    (path === 'refunds' || path.startsWith('refunds/')) &&
     result.object === 'refund' &&
     result.livemode === undefined
   ) {
-    guard(result.payment_intent === params.payment_intent, 'Refund mismatch.')
+    guard(
+      params
+        ? result.payment_intent === params.payment_intent
+        : path === 'refunds/' + result.id,
+      'Refund mismatch.',
+    )
   } else guard(result.livemode === true, 'Payment mode mismatch')
   return result
 }
-async function checkout(env, t) {
+// Only the authenticated account key selects reusable billing credentials.
+async function customerFor(env, owner, person) {
+  const db = env.DB,
+    id = 'billing:' + owner
+  const read = async () =>
+    (await db.prepare('SELECT body FROM profiles WHERE id=?').bind(id).first())
+      ?.body
+  const existing = await read()
+  if (existing) return existing
+  const customer = await stripe(
+    env,
+    'customers',
+    {
+      name: person.name,
+      ...(person.email ? { email: person.email } : {}),
+      phone: '+1' + person.phone.slice(-10),
+      'metadata[account]': owner,
+    },
+    'customer-' + owner,
+  )
+  guard(customer.id, 'Unable to create billing profile.')
+  await db
+    .prepare('INSERT OR IGNORE INTO profiles VALUES (?,?)')
+    .bind(id, customer.id)
+    .run()
+  return read()
+}
+function recordCapture(t, payment) {
+  const charge = payment.latest_charge
+  const card = charge?.payment_method_details?.card
+  const wallet = card?.wallet?.type
+  t.paymentLabel = [
+    wallet === 'apple_pay'
+      ? 'Apple Pay'
+      : wallet === 'google_pay'
+        ? 'Google Pay'
+        : '',
+    card?.brand?.toUpperCase() || 'Card',
+    card?.last4 ? '•••• ' + card.last4 : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  t.capturedAt = Date.now()
+  t.captured = payment.amount_received
+  t.paid = true
+}
+async function checkout(env, t, owner) {
+  const customer = owner ? await customerFor(env, owner, t) : null
   const setup = await stripe(
     env,
     'setup_intents',
     {
       'payment_method_types[0]': 'card',
       usage: 'off_session',
+      ...(customer ? { customer } : {}),
       'metadata[ride]': t.id,
     },
     t.id + '-setup',
   )
   guard(setup.id && setup.client_secret, 'Card setup unavailable.')
-  t.billing = { setup: setup.id }
+  t.billing = { setup: setup.id, customer }
   return { trip: t.id, secret: setup.client_secret }
 }
 async function confirmSetup(env, t) {
@@ -67,18 +120,22 @@ async function confirmSetup(env, t) {
         setup.usage === 'off_session',
       'Finish verifying your card.',
     )
-    const customer = await stripe(
-      env,
-      'customers',
-      {
-        name: t.name,
-        email: t.email,
-        phone: '+1' + t.phone.slice(-10),
-        payment_method: setup.payment_method,
-        'metadata[ride]': t.id,
-      },
-      t.id + '-customer',
-    )
+    if (t.billing.customer)
+      guard(setup.customer === t.billing.customer, 'Card account mismatch.')
+    const customer = t.billing.customer
+      ? { id: t.billing.customer }
+      : await stripe(
+          env,
+          'customers',
+          {
+            name: t.name,
+            email: t.email,
+            phone: '+1' + t.phone.slice(-10),
+            payment_method: setup.payment_method,
+            'metadata[ride]': t.id,
+          },
+          t.id + '-customer',
+        )
     t.billing.customer = customer.id
     t.billing.method = setup.payment_method
     t.status = 'pending'
@@ -171,7 +228,7 @@ async function collect(env, t, write) {
     paid = await stripe(
       env,
       'payment_intents/' + encodeURIComponent(bill.intent) + '/capture',
-      { amount_to_capture: amount },
+      { amount_to_capture: amount, 'expand[0]': 'latest_charge' },
       t.id + '-capture',
     )
   }
@@ -181,10 +238,9 @@ async function collect(env, t, write) {
       paid.amount_received === amount,
     'Card authorization required. The ride cannot start.',
   )
-  t.captured = amount
-  t.paid = true
+  recordCapture(t, paid)
 }
-async function refundCard(env, t, cents, base, write) {
+async function refundCard(env, t, cents, base, write, reason = '') {
   guard(t.paid && !t.cashReceived && t.billing?.intent, 'No card payment.')
   const prior = t.refunded || 0
   guard(
@@ -207,7 +263,7 @@ async function refundCard(env, t, cents, base, write) {
     'Check the original payment.',
   )
   if (!t.refundRequest) {
-    t.refundRequest = { cents, base }
+    t.refundRequest = { cents, base, reason }
     await write()
   }
   guard(
@@ -222,7 +278,7 @@ async function refundCard(env, t, cents, base, write) {
       amount: cents,
       'metadata[ride]': t.id,
     },
-    t.id + '-refund-' + base + '-' + cents,
+    t.id + '-refund-' + base + '-' + cents + '-' + (t.refunds?.length || 0),
   )
   guard(
     result.id &&
@@ -237,7 +293,11 @@ async function refundCard(env, t, cents, base, write) {
     id: result.id,
     cents,
     status: result.status,
-    time: Date.now(),
+    time: result.created ? result.created * 1000 : Date.now(),
+    reason:
+      t.status === 'refunding'
+        ? 'Ride cancellation'
+        : t.refundRequest.reason || 'Driver refund',
   })
   delete t.refundRequest
 }
@@ -247,13 +307,15 @@ async function refundRide(env, t, free, write) {
   const remaining = (free ? t.captured : t.tip) - prior
   if (remaining > 0) await refundCard(env, t, remaining, prior, write)
 }
-async function createPickupPayment(env, t) {
+async function createPickupPayment(env, t, owner) {
+  const customer = await customerFor(env, 'direct:' + (t.contactId || owner), t)
   const payment = await stripe(
     env,
     'payment_intents',
     {
       currency: 'usd',
       amount: t.fare,
+      customer,
       'payment_method_types[0]': 'card',
       'metadata[ride]': t.id,
       description: 'ZYPKC ride with Brent',
@@ -261,14 +323,14 @@ async function createPickupPayment(env, t) {
     t.id + '-fare-' + (t.attempt || 0),
   )
   guard(payment.id && payment.client_secret, 'Payment link unavailable.')
-  t.billing = { intent: payment.id }
+  t.billing = { intent: payment.id, customer }
   t.paymentURL =
     'https://zypkc.com/pay#' + encodeURIComponent(payment.client_secret)
 }
 async function reconcilePickup(env, t, cancel = false) {
   if (t.billing.intent) {
     const path = 'payment_intents/' + encodeURIComponent(t.billing.intent)
-    let payment = await stripe(env, path)
+    let payment = await stripe(env, path + '?expand[]=latest_charge')
     guard(
       payment.amount === t.fare &&
         payment.currency === 'usd' &&
@@ -284,8 +346,7 @@ async function reconcilePickup(env, t, cancel = false) {
       )
     if (payment.status === 'succeeded') {
       guard(payment.amount_received === t.fare, 'Payment incomplete.')
-      t.captured = t.fare
-      t.paid = true
+      recordCapture(t, payment)
       delete t.paymentURL
     } else if (payment.status === 'canceled') {
       delete t.billing
@@ -367,12 +428,14 @@ async function cardAccount(env, owner, b) {
       'Confirm card storage. Limit 10 cards.',
     )
     const nonce = uid()
+    const customer = await customerFor(env, owner, user)
     const setup = await stripe(
       env,
       'setup_intents',
       {
         'payment_method_types[0]': 'card',
         usage: 'off_session',
+        customer,
         'metadata[account]': owner,
         'metadata[nonce]': nonce,
       },
@@ -397,15 +460,23 @@ async function cardAccount(env, owner, b) {
     )
     if (cards.some((c) => c.method === method.id)) return view()
     guard(cards.length < 10)
-    const customer = await stripe(
-      env,
-      'customers',
-      {
-        payment_method: method.id,
-        'metadata[account]': owner,
-      },
-      b.setup + '-account',
-    )
+    if (setup.customer)
+      guard(
+        setup.customer === (await customerFor(env, owner, user)) &&
+          method.customer === setup.customer,
+        'Card account mismatch.',
+      )
+    const customer = setup.customer
+      ? { id: setup.customer }
+      : await stripe(
+          env,
+          'customers',
+          {
+            payment_method: method.id,
+            'metadata[account]': owner,
+          },
+          b.setup + '-account',
+        )
     const c = method.card
     cards.push({
       id: uid(),
@@ -433,4 +504,37 @@ async function cardAccount(env, owner, b) {
         .run()
   guard(saved.meta.changes, 'Card list changed. Refresh and try again.')
   return view()
+}
+async function refreshRefunds(env, t, original) {
+  const waiting = (t.refunds || []).filter((r) =>
+    ['pending', 'requires_action'].includes(r.status),
+  )
+  if (!waiting.length || !t.billing?.intent) return
+  let changed = false
+  for (const entry of waiting.slice(0, 5)) {
+    const current = await stripe(env, 'refunds/' + encodeURIComponent(entry.id))
+    guard(
+      current.id === entry.id &&
+        current.amount === entry.cents &&
+        current.payment_intent === t.billing.intent,
+      'Unexpected refund details.',
+    )
+    if (current.status !== entry.status) {
+      entry.status = current.status
+      if (['failed', 'canceled'].includes(entry.status))
+        t.refunded -= entry.cents
+      changed = true
+    }
+  }
+  if (changed) {
+    t.refundStatus =
+      t.refunds.find((r) => ['pending', 'requires_action'].includes(r.status))
+        ?.status || t.refunds.at(-1).status
+    const result = await env.DB.prepare(
+      'UPDATE trips SET body=? WHERE id=? AND body=?',
+    )
+      .bind(JSON.stringify(t), t.id, original)
+      .run()
+    guard(result.meta.changes, 'Ride changed. Refresh payments.')
+  }
 }

@@ -19,6 +19,14 @@ async function contacts(db, b) {
       notes: optional(b.notes, 2000),
       revision: uid(),
     }
+    const oldPhone = b.id
+      ? (
+          await db
+            .prepare('SELECT phone FROM driver_contacts WHERE id=?')
+            .bind(item.id)
+            .first()
+        )?.phone
+      : null
     const saved = b.id
       ? await db
           .prepare(
@@ -34,6 +42,13 @@ async function contacts(db, b) {
       saved.meta.changes,
       'Phone number already saved or contact changed. Refresh Customers and edit the existing contact.',
     )
+    // Preserve history when the driver edits the customer's phone number.
+    await db
+      .prepare(
+        "UPDATE trips SET body=json_set(body,'$.contactId',?) WHERE json_extract(body,'$.contactId') IS NULL AND substr(json_extract(body,'$.phone'),-10) IN (?,?)",
+      )
+      .bind(item.id, item.phone, oldPhone || item.phone)
+      .run()
   }
   const rows = await db
     .prepare(
@@ -230,4 +245,96 @@ async function runDue(env) {
     }
   }
   return answer({ done, failed })
+}
+async function contactFor(db, phone) {
+  return (
+    await db
+      .prepare('SELECT id FROM driver_contacts WHERE phone=?')
+      .bind(phone.slice(-10))
+      .first()
+  )?.id
+}
+async function transactions(env, owner, driver, b) {
+  const db = env.DB
+  let where = 'owner=?',
+    params = [owner]
+  if (driver) {
+    const phone = clean(b.phone, 32).replace(/\D/g, '').slice(-10)
+    guard(/^\d{10}$/.test(phone))
+    const contact = await contactFor(db, phone)
+    where =
+      "(json_extract(body,'$.contactId')=? OR (json_extract(body,'$.contactId') IS NULL AND substr(json_extract(body,'$.phone'),-10)=?))"
+    params = [contact || '', phone]
+  } else guard(!b.phone && !b.contactId)
+  const before = b.before ?? Number.MAX_SAFE_INTEGER
+  guard(Number.isSafeInteger(before) && before > 0)
+  const { results } = await db
+    .prepare(
+      'SELECT rowid AS cursor,body FROM trips WHERE ' +
+        where +
+        " AND rowid<? AND json_extract(body,'$.status')<>'setup' ORDER BY rowid DESC LIMIT 41",
+    )
+    .bind(...params, before)
+    .all()
+  const records = results
+    .slice(0, 40)
+    .map(({ body }) => ({ body, t: JSON.parse(body) }))
+  for (const { t, body } of records) await refreshRefunds(env, t, body)
+  const entries = records.map(({ t }) => {
+    const paid = t.paid ? (t.captured ?? t.fare + t.tip) : 0
+    const refunded = t.refunded || 0
+    const refunds =
+      t.refunds ||
+      (refunded
+        ? [
+            {
+              cents: refunded,
+              status: t.refundStatus || 'recorded',
+              reason: 'Ride cancellation',
+            },
+          ]
+        : [])
+    const pending = refunds
+      .filter((r) => ['pending', 'requires_action'].includes(r.status))
+      .reduce((sum, r) => sum + r.cents, 0)
+    return {
+      id: t.id,
+      name: t.name,
+      from: t.from,
+      to: t.to,
+      stops: t.stops,
+      time: t.time,
+      status: t.status,
+      fare: t.fare,
+      tip: paid ? Math.max(0, paid - t.fare) : t.tip,
+      paid,
+      refunded,
+      pending,
+      method: t.cashReceived
+        ? 'Cash'
+        : t.paymentLabel || (t.cash && !paid ? 'Cash due' : 'Card'),
+      paidAt: t.cashReceived || t.capturedAt,
+      failedAt: t.failedAt,
+      reference: driver ? t.billing?.intent : undefined,
+      refundable:
+        driver &&
+        t.paid &&
+        (t.cashReceived || t.billing?.intent) &&
+        t.status !== 'refunding'
+          ? Math.max(0, paid - refunded)
+          : 0,
+      resume: driver ? t.refundRequest?.cents : undefined,
+      refunds: refunds.map((r) => ({
+        cents: r.cents,
+        time: r.time,
+        status: r.status,
+        reason: r.reason,
+        reference: driver ? r.id : undefined,
+      })),
+    }
+  })
+  return answer({
+    entries,
+    next: results.length > 40 ? results[39].cursor : null,
+  })
 }

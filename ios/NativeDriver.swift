@@ -17,8 +17,16 @@ extension View {
     }
 }
 struct RefundPanel: View {
-    let trip: Pickup
+    let id: String
+    let refundable: Int
+    let refunded: Int?
+    let refundStatus: String?
+    let pending: Int?
     @ObservedObject var store: DispatchStore
+    var cash = false
+    var afterRefund: (() async -> Void)? = nil
+    @State private var reason = ""
+    @State private var submitting = false
     @State private var amount = ""
     @State private var confirming = false
     @State private var requested = 0
@@ -27,39 +35,45 @@ struct RefundPanel: View {
         String(format:"$%.2f",Double(cents)/100)
     }
     private var cents: Int {
-        if let pending = trip.refundRequest { return pending.cents }
+        if let pending { return pending }
         let value = amount.replacingOccurrences(of:",",with:".")
         guard value.range(of:"^[0-9]{1,7}([.][0-9]{1,2})?$", options:.regularExpression) != nil,
               let number = Double(value) else {return 0}
         return Int((number * 100).rounded())
     }
     var body: some View {
-        Section("Card payment") {
-            if let total = trip.refunded {
+        Section(cash ? "Cash payment" : "Card payment") {
+            if let total = refunded {
                 LabeledContent("Refunds",value:money(total))
-                Text(trip.refundStatus ?? "").font(.caption)
+                Text(refundStatus ?? "").font(.caption)
             }
-            if trip.refundable > 0 {
-                LabeledContent("Available to refund",value:money(trip.refundable))
-                if trip.refundRequest == nil {
+            if refundable > 0 {
+                LabeledContent("Available to refund",value:money(refundable))
+                if pending == nil {
                     TextField("Partial refund in dollars",text:$amount).keyboardType(.decimalPad)
-                    Button("Refund remaining balance") { review(trip.refundable) }
+                    TextField("Reason visible to rider (optional)",text:$reason)
+                    Button(cash ? "Log full cash return" : "Refund remaining balance") { review(refundable) }
                 }
-                Button(trip.refundRequest == nil ? "Review partial refund" : "Resume refund") { review(cents) }
-                    .disabled(cents <= 0 || cents > trip.refundable)
+                Button(pending == nil ? "Review partial refund" : "Resume refund") { review(cents) }
+                    .disabled(cents <= 0 || cents > refundable)
             }
         }
-        .confirmationDialog("Refund "+money(requested)+" to the original card?",isPresented:$confirming,titleVisibility:.visible) {
-            Button("Issue refund",role:.destructive) {
+        .disabled(submitting)
+        .confirmationDialog(cash ? "Already returned "+money(requested)+" in cash?" : "Refund "+money(requested)+" to the original card?",isPresented:$confirming,titleVisibility:.visible) {
+            Button(cash ? "Record cash returned" : "Issue refund",role:.destructive) {
                 Task {
-                    await store.call("refund",["trip":trip.id,"cents":requested,"base":base])
+                    submitting=true
+                    await store.call("refund",["trip":id,"cents":requested,"base":base,"cashReturned":cash,"reason":String(reason.prefix(160))])
+                    await afterRefund?()
+                    submitting=false
+                    reason=""
                     amount = ""
                 }
             }
         } message: { Text("The ride stays on the schedule.") }
     }
     private func review(_ value:Int) {
-        base = trip.refunded ?? 0
+        base = refunded ?? 0
         requested = value
         confirming = true
     }
@@ -367,6 +381,7 @@ struct PeopleView: View {
                         if !c.address.isEmpty {Text(c.address)}
                         if !c.notes.isEmpty {Text(c.notes).foregroundStyle(.secondary)}
                         Button(c.revision.isEmpty ? "Save contact":"Edit customer"){editing=c}
+                        NavigationLink("Payments & refunds",destination:CustomerLedger(contact:c))
                         NavigationLink("Schedule a ride",destination:RouteBuilder(contact:c))
                         ForEach(store.trips.filter{String($0.phone.suffix(10))==c.number}){r in
                             NavigationLink(r.date.formatted()+" · "+r.status,destination:TripScreen(id:r.id))
@@ -464,8 +479,8 @@ struct TripScreen: View {
                     request.transportType = .automobile
                     route=try? await MKDirections(request:request).calculate().routes.first
                 }
-                if t.paid && t.cashReceived == nil && t.status != "refunding" {
-                    RefundPanel(trip:t,store:store)
+                if t.paid && t.status != "refunding" {
+                    RefundPanel(id:t.id,refundable:t.refundable,refunded:t.refunded,refundStatus:t.refundStatus,pending:t.refundRequest?.cents,store:store,cash:t.cashReceived != nil)
                 }
                 if t.direct == true && !t.paid && ["approved","on the way","arrived"].contains(t.status){
                     Section("Collect at pickup"){
@@ -709,5 +724,79 @@ struct RouteBuilder: View {
                 }
             }catch {warning=error.localizedDescription}
         }
+    }
+}
+struct CustomerLedger: View {
+    struct Refund: Decodable {
+        let cents:Int
+        let status:String
+        let reason,reference:String?
+        let time:Double?
+    }
+    struct Receipt: Decodable,Identifiable {
+        let id,name,from,to,status,method:String
+        let stops:[String]
+        let time:Double
+        let paidAt,failedAt:Double?
+        let reference:String?
+        let fare,tip,paid,refunded,pending,refundable:Int
+        let resume:Int?
+        let refunds:[Refund]
+    }
+    struct Page:Decodable { let entries:[Receipt]; let next:Int? }
+    let contact:DriverContact
+    @EnvironmentObject var store:DispatchStore
+    @State private var entries:[Receipt]=[]
+    @State private var next:Int?
+    @State private var loading=false
+    @State private var problem=""
+    private func money(_ cents:Int)->String { String(format:"$%.2f",Double(cents)/100) }
+    private func date(_ ms:Double)->String { Date(timeIntervalSince1970:ms/1000).formatted() }
+    var body:some View {
+        List {
+            if !problem.isEmpty {Text(problem).foregroundStyle(.orange)}
+            if entries.isEmpty && !loading && problem.isEmpty {Text("No ride transactions yet.")}
+            ForEach(entries) { t in
+                Section(date(t.time)+" · "+t.status) {
+                    Text(([t.from]+t.stops+[t.to]).joined(separator:" → "))
+                    LabeledContent("Fare",value:money(t.fare))
+                    LabeledContent("Tip",value:money(t.tip))
+                    LabeledContent(t.method,value:money(t.paid))
+                    if let stamp=t.paidAt {Text("Received "+date(stamp)).font(.caption)}
+                    if let stamp=t.failedAt {Text("Payment failed "+date(stamp)).foregroundStyle(.orange)}
+                    if let ref=t.reference {Text(ref).font(.caption.monospaced()).textSelection(.enabled)}
+                    ForEach(t.refunds.indices,id:\.self) { i in
+                        let r=t.refunds[i]
+                        VStack(alignment:.leading) {
+                            Text("Refund "+money(r.cents)+" · "+r.status).bold()
+                            if let stamp=r.time {Text(date(stamp))}
+                            if let reason=r.reason {Text(reason)}
+                            if let ref=r.reference {Text(ref).textSelection(.enabled)}
+                        }.font(.caption)
+                    }
+                    LabeledContent("Net paid",value:money(t.paid-t.refunded+t.pending)).foregroundStyle(Color.brandGold)
+                    Text("Ride "+t.id).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                if t.refundable > 0 {
+                    RefundPanel(id:t.id,refundable:t.refundable,refunded:t.refunded == 0 ? nil : t.refunded,refundStatus:t.refunds.last?.status,pending:t.resume,store:store,cash:t.method == "Cash",afterRefund:{ await load() })
+                }
+            }
+            if loading {ProgressView()}
+            else if let next {Button("Load older rides"){Task{await load(next)}}}
+        }.navigationTitle(contact.name).driverSurface()
+         .task {await load()}
+         .refreshable {await load()}
+    }
+    @MainActor private func load(_ cursor:Int?=nil) async {
+        guard !loading else {return}
+        loading=true; problem=""
+        defer {loading=false}
+        do {
+            var args:[String:Any]=["phone":contact.number]
+            if let cursor { args["before"]=cursor }
+            let page=try await store.dispatchRequest("transactions",args,as:Page.self)
+            entries=(cursor == nil ? [] : entries)+page.entries
+            next=page.next
+        } catch {problem=error.localizedDescription}
     }
 }

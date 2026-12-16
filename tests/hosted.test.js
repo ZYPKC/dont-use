@@ -55,13 +55,25 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       }
       if (p === '/v1/setup_intents/seti_1' && cardOwner)
         return ok({
-          status:'succeeded', usage:'off_session', metadata:{account:cardOwner},
-          payment_method:{type:'card',id:'pm_1',card:{brand:'visa',last4:'4242',exp_month:12,exp_year:2030}}
+          status: 'succeeded',
+          usage: 'off_session',
+          metadata: { account: cardOwner },
+          payment_method: {
+            type: 'card',
+            id: 'pm_1',
+            card: {
+              brand: 'visa',
+              last4: '4242',
+              exp_month: 12,
+              exp_year: 2030,
+            },
+          },
         })
       if (p === '/v1/setup_intents/seti_1')
         return ok({
           status: 'succeeded',
           usage: 'off_session',
+          customer: 'cus_1',
           payment_method: 'pm_1',
           metadata: { ride },
         })
@@ -144,15 +156,21 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       assert.equal(visitor.joined, false)
       assert.ok((await call('join')).error)
       assert.deepEqual((await call('state', true)).people, [])
-      await call('saveProfile',false,{name:'Test Person',phone:'8165550100',email:'test@example.com'})
+      await call('saveProfile', false, {
+        name: 'Test Person',
+        phone: '8165550100',
+        email: 'test@example.com',
+      })
       assert.ok((await call('addCard')).error)
-      const setup = await call('addCard',false,{consent:true})
-      const list = await call('saveCard',false,{setup:setup.setup})
-      assert.equal(list.cards[0].last4,'4242')
-      assert.equal(list.cards[0].method,undefined)
-      assert.ok((await call('cards',true)).error)
-      const removed = await call('removeCard',false,{card:list.cards[0].id})
-      assert.equal(removed.cards.length,0)
+      const setup = await call('addCard', false, { consent: true })
+      const list = await call('saveCard', false, { setup: setup.setup })
+      assert.equal(list.cards[0].last4, '4242')
+      assert.equal(list.cards[0].method, undefined)
+      assert.ok((await call('cards', true)).error)
+      const removed = await call('removeCard', false, {
+        card: list.cards[0].id,
+      })
+      assert.equal(removed.cards.length, 0)
       const join = { epoch: visitor.joinEpoch, intent: 'joinMusic' }
       assert.equal((await call('join', false, join)).joined, true)
       await call('join', false, join)
@@ -299,6 +317,18 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       assert.ok((await call('status', true, { status: 'riding' })).error)
       assert.ok((await call('cash')).error)
       assert.equal((await call('cash', true)).trips[0].paid, true)
+      const cashHistory = (await call('transactions')).entries[0]
+      assert.equal(cashHistory.method, 'Cash')
+      assert.equal(cashHistory.paid, 1680)
+      assert.ok((await call('refund', true, { cents: 100, base: 0 })).error)
+      const cashReturn = { cashReturned: true, cents: 300, base: 0 }
+      assert.ok((await call('refund', false, cashReturn)).error)
+      assert.equal(
+        (await call('refund', true, cashReturn)).trips[0].refunded,
+        300,
+      )
+      assert.ok((await call('refund', true, cashReturn)).error)
+      assert.equal(refunds, 0)
       assert.ok((await call('cash', true)).error)
       assert.ok((await call('status', true, { status: 'riding' })).trips)
       assert.equal(charges, 0)
@@ -313,15 +343,47 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
     await call('status', true, { status: 'approved' })
     assert.equal(charges, 1)
     if (!decline) {
-      const part = { cents: 200, base: 0 }
+      const part = { cents: 200, base: 0, reason: 'Fare correction' }
       assert.ok((await call('refund', false, part)).error)
       assert.ok((await call('refund', true, { cents: 2000, base: 0 })).error)
       const updated = await call('refund', true, part)
       assert.equal(updated.trips[0].refunded, 200)
+      const ledger = (await call('transactions')).entries[0]
+      assert.equal(ledger.paid - ledger.refunded, 1480)
+      assert.equal(ledger.refunds[0].reason, 'Fare correction')
+      assert.equal(ledger.reference, undefined)
+      assert.ok(
+        (await call('transactions', false, { phone: args.phone })).error,
+      )
+      const customerLedger = await call('transactions', true, {
+        phone: args.phone,
+      })
+      assert.equal(customerLedger.entries[0].reference, 'pi_1')
+      assert.equal(customerLedger.entries[0].refundable, 1480)
+      assert.equal(customerLedger.entries[0].refunds[0].reference, 're_1')
+      const savedCustomer = (
+        await call('saveContact', true, args)
+      ).contacts.find((c) => c.phone === args.phone)
+      assert.ok(savedCustomer)
+      const newPhone = '8165550198'
+      await call('saveContact', true, { ...savedCustomer, phone: newPhone })
+      assert.equal(
+        (await call('transactions', true, { phone: newPhone })).entries.length,
+        1,
+      )
+      assert.equal(
+        (await call('transactions', true, { phone: args.phone })).entries
+          .length,
+        0,
+      )
       assert.ok((await call('refund', true, part)).error)
       assert.equal(refunds, 1)
       await call('cancel')
       await call('cancel')
       assert.equal(refunds, 2)
+      const canceled = (await call('transactions')).entries[0]
+      assert.equal(canceled.refunds.length, 2)
+      assert.equal(canceled.paid, canceled.refunded)
+      assert.equal(canceled.tip, 280)
     }
   })

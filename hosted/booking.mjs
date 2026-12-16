@@ -75,7 +75,7 @@ const jsonReply = (data) =>
   answer({
     trips: data
       .filter((t) => t.status !== 'setup')
-      .map(({ billing, consent, ...trip }) => trip),
+      .map(({ billing, consent, contactId, refunds, ...trip }) => trip),
   })
 async function bookings(env, me, driver, b) {
   const db = env.DB
@@ -299,6 +299,7 @@ async function bookings(env, me, driver, b) {
       guard(/^1?\d{10}$/.test(phone), 'Enter a valid US phone number.')
       const trip = {
         id: b.requestId,
+        contactId: await contactFor(db, phoneKey),
         name: clean(b.name, 90),
         phone: phoneKey,
         email: String(b.email || '').slice(0, 160),
@@ -356,6 +357,7 @@ async function bookings(env, me, driver, b) {
     )
     const trip = {
       id: uid(),
+      contactId: await contactFor(db, phone),
       from,
       to,
       time,
@@ -383,7 +385,7 @@ async function bookings(env, me, driver, b) {
     if (b.card) trip.billing = await cardAccount(env, me, b)
     const result = b.card
       ? { trip: trip.id, verified: true }
-      : await checkout(env, trip)
+      : await checkout(env, trip, me)
     await db
       .prepare('INSERT INTO trips VALUES (?,?,?,?)')
       .bind(trip.id, me, time, JSON.stringify(trip))
@@ -433,7 +435,30 @@ async function bookings(env, me, driver, b) {
   }
   if (b.op === 'refund') {
     guard(driver && t.status !== 'refunding', 'Driver access required.')
-    await refundCard(env, t, b.cents, b.base, write)
+    const reason = b.reason?.trim() ? clean(b.reason, 160) : ''
+    if (t.cashReceived) {
+      guard(
+        t.paid &&
+          b.cashReturned === true &&
+          b.base === (t.refunded || 0) &&
+          Number.isSafeInteger(b.cents) &&
+          b.cents > 0 &&
+          b.cents + b.base <= t.fare + t.tip,
+        'Confirm the amount already returned in cash.',
+      )
+      t.refunded = b.base + b.cents
+      t.refundStatus = 'returned in cash'
+      ;(t.refunds ??= []).push({
+        id: uid(),
+        time: Date.now(),
+        cents: b.cents,
+        status: t.refundStatus,
+        reason: reason || 'Cash refund',
+      })
+    } else {
+      guard(!b.cashReturned)
+      await refundCard(env, t, b.cents, b.base, write, reason)
+    }
     await write()
     return jsonReply(await list())
   }
@@ -537,7 +562,7 @@ async function bookings(env, me, driver, b) {
       !t.paid &&
       !(t.billing?.session || t.billing?.intent)
     ) {
-      await createPickupPayment(env, t)
+      await createPickupPayment(env, t, row.owner)
     }
     await write()
     return jsonReply(await list())
@@ -683,6 +708,7 @@ async function bookings(env, me, driver, b) {
           e.message.startsWith('Payment failed') ||
           e.message.startsWith('Card authorization')
         ) {
+          t.failedAt = Date.now()
           t.status = 'payment required'
           await write()
         }

@@ -50,7 +50,7 @@ function renderTrips(trips) {
         .map(
           (
             t,
-          ) => `<article class="card"><small>${esc(t.status)} · ${t.cash ? (t.paid ? 'Cash logged' : 'Cash due') : t.paid ? 'Paid' : t.deferred ? 'Due on pickup day' : 'Unpaid'}</small><h3>${when(t.time)} CT</h3><p>${esc(t.name)} · ${t.count} passenger(s)<br>${[t.from, ...t.stops, t.to].map(esc).join(' → ')}</p><p>${usd(t.fare)} fare + ${usd(t.tip)} tip</p>${admin ? `<a href="tel:${t.phone}">${t.phone}</a>` : ''}
+          ) => `<article class="card"><small>${esc(t.status)} · ${t.refunded ? (t.refundStatus === 'pending' ? 'Refund pending' : t.refunded === (t.captured ?? t.fare + t.tip) ? 'Refunded' : 'Partial refund') : t.cashReceived ? 'Cash logged' : t.paid ? 'Paid' : t.cash ? 'Cash due' : t.deferred ? 'Due on pickup day' : 'Unpaid'}</small><h3>${when(t.time)} CT</h3><p>${esc(t.name)} · ${t.count} passenger(s)<br>${[t.from, ...t.stops, t.to].map(esc).join(' → ')}</p><p>${usd(t.fare)} fare + ${usd(t.tip)} tip</p>${admin ? `<a href="tel:${t.phone}">${t.phone}</a>` : ''}
  <div class="row">${admin && t.status === 'pending' ? act(t.cash ? 'Approve cash' : t.series ? 'Approve series' : 'Approve and charge', t.id, 'approved') + act('Decline', t.id, 'declined') : ''}
  ${admin ? act('Standing fare', t.id, 'rate') : ''}
  ${admin && t.status === 'arrived' && t.cash && !t.paid ? act('Record cash', t.id, 'cash') : ''}
@@ -58,7 +58,7 @@ function renderTrips(trips) {
  ${!admin && ['on the way', 'arrived', 'riding'].includes(t.status) ? act('Locate Brent', t.id, 'gps') : ''}
  ${admin && target[t.status] ? act(t.status === 'arrived' ? 'Start ride' : target[t.status], t.id, target[t.status]) : ''}
  ${admin && t.status === 'charging' ? act('Check charge', t.id, 'approved') : ''}
- ${admin && t.paid && !t.cashReceived && (t.captured ?? t.fare + t.tip) > (t.refunded || 0) ? act('Refund card', t.id, 'refund') : ''}
+ ${act(admin ? 'Payments & refunds' : 'Payment history', t.id, 'history')}
  ${t.refunded ? '<p>Refund ' + usd(t.refunded) + ' · ' + esc(t.refundStatus) + '</p>' : ''}
  ${['pending', 'approved'].includes(t.status) ? act('Cancel', t.id, 'cancel') : ''}${act('Message', t.id, 'message')}</div>
  ${t.messages.map((m) => `<p>${m.driver ? 'Brent' : 'Rider'} · ${esc(m.text)}</p>`).join('')}</article>`,
@@ -86,31 +86,7 @@ tripList.onclick = async (e) => {
       )
       return
     }
-    if (action === 'refund') {
-      const base = t.refunded || 0
-      const remaining = (t.captured ?? t.fare + t.tip) - base
-      const dollars = t.refundRequest
-        ? String(t.refundRequest.cents / 100)
-        : prompt(
-            'Refund amount in dollars · ' + usd(remaining) + ' available',
-            (remaining / 100).toFixed(2),
-          )
-      if (dollars === null) return
-      const cents = Math.round(Number(dollars) * 100)
-      if (!/^\d+(\.\d{1,2})?$/.test(dollars) || cents < 1 || cents > remaining)
-        return alert('Check the refund amount.')
-      if (
-        confirm(
-          'Refund ' +
-            usd(cents) +
-            ' to the original card for ' +
-            t.name +
-            '? This keeps the ride on your schedule.',
-        )
-      )
-        await rideCall('refund', { trip, cents, base })
-      return
-    }
+    if (action === 'history') return openLedger(admin ? t.phone : '')
     if (action === 'cash') {
       if (confirm('Record ' + usd(t.fare + t.tip) + ' received in cash?'))
         await rideCall('cash', { trip })
@@ -395,4 +371,152 @@ if (pickupReturn) {
       : 'Card checkout closed. Check with Brent before trying again.'
   document.querySelector('main').prepend(message)
   history.replaceState(null, '', '/')
+}
+let ledgerPhone,
+  ledgerVersion = 0
+$('myPayments').onclick = () => openLedger('')
+$('ledgerClose').onclick = () => $('ledger').close()
+function openLedger(phone) {
+  ledgerPhone = phone
+  ledgerVersion++
+  $('entries').replaceChildren()
+  if (!$('ledger').open) $('ledger').showModal()
+  $('ledger').scrollTop = 0
+  loadLedger()
+}
+async function loadLedger(before) {
+  const version = ledgerVersion,
+    msg = $('ledgerMessage'),
+    more = $('olderPayments')
+  more.hidden = true
+  msg.textContent = 'Loading payments…'
+  try {
+    const { entries, next } = await rideCall('transactions', {
+      phone: ledgerPhone,
+      before,
+    })
+    if (version !== ledgerVersion) return
+    msg.textContent = entries.length ? '' : 'No payments or ride requests yet.'
+    for (const t of entries) {
+      const item = document.createElement('article')
+      item.className = 'receipt'
+      const line = (label, value) =>
+        '<div><span>' +
+        esc(label) +
+        '</span><strong>' +
+        esc(value) +
+        '</strong></div>'
+      const status =
+        t.failedAt && !t.paid
+          ? 'Payment failed'
+          : t.paid
+            ? t.pending
+              ? 'Refund pending'
+              : t.paid === t.refunded
+                ? 'Refunded'
+                : t.refunded
+                  ? 'Partially refunded'
+                  : 'Paid'
+            : 'No payment'
+      item.innerHTML =
+        '<small>' +
+        esc(status) +
+        ' · ' +
+        esc(t.status) +
+        '</small><h3>' +
+        esc(t.name) +
+        '</h3><p>' +
+        when(t.time) +
+        ' CT<br>' +
+        [t.from, ...t.stops, t.to].map(esc).join(' → ') +
+        '</p>' +
+        line('Fare', usd(t.fare)) +
+        line('Tip', usd(t.tip)) +
+        line(t.method, usd(t.paid)) +
+        (t.paidAt ? '<p>Received ' + when(t.paidAt) + ' CT</p>' : '') +
+        (t.failedAt
+          ? '<p>Payment failed ' + when(t.failedAt) + ' CT</p>'
+          : '') +
+        (t.reference ? '<code>' + esc(t.reference) + '</code>' : '') +
+        t.refunds
+          .map(
+            (r) =>
+              line('Refund · ' + r.status, usd(r.cents)) +
+              '<p>' +
+              esc(r.reason || 'Refund') +
+              (r.time ? ' · ' + when(r.time) + ' CT' : '') +
+              '</p>' +
+              (r.reference ? '<code>' + esc(r.reference) + '</code>' : ''),
+          )
+          .join('') +
+        line('Net paid', usd(t.paid - t.refunded + t.pending)) +
+        '<code>Ride ' +
+        esc(t.id) +
+        '</code>'
+      if (admin && t.refundable) {
+        const panel = document.createElement('details')
+        const cash = t.method === 'Cash'
+        panel.innerHTML =
+          '<summary>' +
+          (cash ? 'Log cash returned' : 'Issue refund') +
+          ' · ' +
+          usd(t.refundable) +
+          ' available</summary><label>Refund amount ($)<input inputmode="decimal" value="' +
+          ((t.resume || t.refundable) / 100).toFixed(2) +
+          '"></label><label>Reason visible to rider<input maxlength="160" placeholder="Optional"></label><button>Review refund</button><p role="alert"></p>'
+        const [amount, reason] = panel.querySelectorAll('input')
+        const button = panel.querySelector('button'),
+          error = panel.querySelector('p')
+        if (t.resume) amount.disabled = reason.disabled = true
+        button.onclick = async () => {
+          const cents = Math.round(Number(amount.value) * 100)
+          if (
+            !/^\d+(\.\d{1,2})?$/.test(amount.value) ||
+            cents < 1 ||
+            cents > t.refundable
+          ) {
+            error.textContent =
+              'Enter an amount up to ' + usd(t.refundable) + '.'
+            return
+          }
+          if (
+            !confirm(
+              cash
+                ? 'Confirm you already gave ' +
+                    usd(cents) +
+                    ' back to ' +
+                    t.name +
+                    ' in cash. This only records it.'
+                : 'Return ' +
+                    usd(cents) +
+                    ' to the original payment method for ' +
+                    t.name +
+                    '? This keeps the ride on your schedule.',
+            )
+          )
+            return
+          button.disabled = true
+          try {
+            await rideCall('refund', {
+              trip: t.id,
+              cents,
+              base: t.refunded,
+              reason: reason.value,
+              cashReturned: cash,
+            })
+            if (version === ledgerVersion) openLedger(ledgerPhone)
+          } catch (e) {
+            error.textContent = e.message
+            button.disabled = false
+          }
+        }
+        item.append(panel)
+      }
+      $('entries').append(item)
+    }
+    more.hidden = !next
+    more.onclick = () => loadLedger(next)
+  } catch (e) {
+    msg.textContent = e.message
+  }
 }

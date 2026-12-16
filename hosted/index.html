@@ -62,6 +62,13 @@
       <div id="results"></div>
       <div id="queue"></div>
       <section id="trips"></section>
+      <dialog id="ledger">
+        <div class="row"><strong class="brand">ZYP<span>KC</span></strong><button id="ledgerClose" class="quiet">Close</button></div>
+        <h2>Payment history</h2>
+        <div id="entries"></div>
+        <p id="ledgerMessage" role="status"></p>
+        <button id="olderPayments" hidden>Load older rides</button>
+      </dialog>
       <dialog id="settings">
         <button class="quiet" id="dismiss">Close</button>
         <h2>Rider account</h2>
@@ -105,6 +112,7 @@
           <button id="saveAccount">Create account</button>
         </form>
         <section id="signed" hidden>
+          <button id="myPayments" type="button">Payment history</button>
           <h3>Payment methods</h3>
           <div id="myCards"></div>
           <details id="cardEditor">
