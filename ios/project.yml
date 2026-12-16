@@ -6,7 +6,7 @@ targets:
   ZYPKC:
     type: application
     platform: iOS
-    sources: [Driver.swift]
+    sources: [NativeDriver.swift, Dispatch.swift, brent.png]
     info:
       path: Info.plist
       properties:
@@ -22,8 +22,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.zypkcr-d.driver
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
         TARGETED_DEVICE_FAMILY: "1"
         DEVELOPMENT_TEAM: "7GV3WPH5JN"
         CODE_SIGN_STYLE: Automatic

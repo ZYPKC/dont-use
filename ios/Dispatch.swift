@@ -1,0 +1,172 @@
+import Foundation
+import SwiftUI
+import MediaPlayer
+import MusicKit
+import Security
+
+struct Track: Decodable {
+    let id: String
+    let title: String
+    let artist: String
+    let qid: String?
+    let num: Int?
+}
+struct PassengerMessage: Decodable {
+    let driver: Bool
+    let text: String
+    let time: Double
+}
+struct Pickup: Decodable, Identifiable {
+    let id, name, from, to, phone, email, status: String
+    let count, minutes, fare, tip: Int
+    let paid: Bool
+    let time: Double
+    let stops: [String]
+    let messages: [PassengerMessage]
+    var date: Date { Date(timeIntervalSince1970: time / 1000) }
+    var amount: String { String(format: "$%.2f", Double(fare + tip)/100) }
+}
+struct Snapshot: Decodable {
+    let epoch: String
+    let paused, disabled, service: Bool
+    let queue: [Track]
+    let people: [Int]
+    let now: Track?
+    let songs: [Track]?
+}
+struct TripList: Decodable { let trips: [Pickup] }
+enum Vault {
+    static let query: [String:Any] = [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"com.zypkcr-d.driver",kSecAttrAccount as String:"dispatch-v1"]
+    static func read() -> String {
+        var q=query
+        q[kSecReturnData as String]=true
+        var ref: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary,&ref)==errSecSuccess,let data=ref as? Data else { return "" }
+        return String(decoding:data,as:UTF8.self)
+    }
+    static func save(_ key:String) {
+        SecItemDelete(query as CFDictionary)
+        if key.isEmpty { return }
+        var q=query
+        q[kSecValueData as String]=Data(key.utf8)
+        q[kSecAttrAccessible as String]=kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        SecItemAdd(q as CFDictionary,nil)
+    }
+}
+@MainActor
+final class DispatchStore: NSObject, ObservableObject {
+    @Published var snapshot: Snapshot?
+    @Published var error=""
+    @Published var musicNotice=""
+    @Published var songs:[Track]=[]
+    @Published var trips:[Pickup]=[]
+    @Published var busy=false
+    @Published var connected=false
+    private var key=Vault.read()
+    private var identity="",epoch="",heard=false,wasPlaying=false
+    private var lastPause:Bool?
+    private var pendingFinish:String?
+    private var tick=0
+    private let personal=MPMusicPlayerController.systemMusicPlayer
+    private let guest=MPMusicPlayerController.applicationMusicPlayer
+    override init() {
+        super.init()
+        guest.beginGeneratingPlaybackNotifications()
+        NotificationCenter.default.addObserver(self,selector:#selector(changed),name:.MPMusicPlayerControllerPlaybackStateDidChange,object:guest)
+    }
+    func authorize() async {
+        let status=await MusicAuthorization.request()
+        musicNotice=status == .authorized ? "" : "Allow Media & Apple Music in Settings to play requests."
+        if status == .authorized, let state=snapshot { sync(state) }
+    }
+    func connect(_ value:String) async {
+        key=value.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !key.isEmpty else {error="Enter the driver access code.";return}
+        await call("state")
+        if connected { Vault.save(key);await authorize() }
+    }
+    func signOut() {
+        Vault.save("");key="";connected=false;trips=[];songs=[];snapshot=nil;reset()
+    }
+    func loop() async {
+        if !key.isEmpty { await connect(key) }
+        while !Task.isCancelled {
+            if connected && !busy {
+                if let q=pendingFinish {await call("finished",["qid":q])}
+                else {await call("state")}
+                if tick % 4 == 0 {await call("trips")}
+                tick+=1
+            }
+            try? await Task.sleep(for:.seconds(2))
+        }
+    }
+    func call(_ op:String,_ args:[String:Any]=[:]) async {
+        if busy && op=="state" {return}
+        while busy {do {try await Task.sleep(for:.milliseconds(100))} catch {return}}
+        busy=true
+        defer {busy=false}
+        var req=URLRequest(url:URL(string:"https://zypkc.com/api")!)
+        req.httpMethod="POST"
+        req.timeoutInterval=14
+        req.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        req.setValue(key,forHTTPHeaderField:"X-Driver-Key")
+        var body=args
+        body["op"]=op
+        body["epoch"]=snapshot?.epoch ?? ""
+        do {
+            req.httpBody=try JSONSerialization.data(withJSONObject:body)
+            let (data,response)=try await URLSession.shared.data(for:req)
+            let status=(response as? HTTPURLResponse)?.statusCode
+            guard status == 200 else {
+                if status == 401 {signOut()}
+                if status == 400 && op=="finished" {pendingFinish=nil}
+                let details=try? JSONSerialization.jsonObject(with:data) as? [String:Any]
+                error=details?["error"] as? String ?? "Service unavailable. Retrying."
+                return
+            }
+            if ["trips","message","status","cancel","request"].contains(op) {
+                trips=try JSONDecoder().decode(TripList.self,from:data).trips.sorted{$0.time<$1.time}
+            } else {
+                let state=try JSONDecoder().decode(Snapshot.self,from:data)
+                snapshot=state;connected=true
+                if op=="search"{songs=state.songs ?? []}
+                if op=="add"{songs=[]}
+                if op=="finished"{pendingFinish=nil}
+                sync(state)
+            }
+            if op != "state" && op != "trips" {error=""}
+        } catch {self.error=error.localizedDescription}
+    }
+    private func reset() {
+        pendingFinish=nil;identity="";lastPause=nil;heard=false
+        guest.stop()
+        if wasPlaying {personal.play()}
+        wasPlaying=false
+    }
+    private func sync(_ s:Snapshot) {
+        if s.epoch != epoch {if !epoch.isEmpty {reset()};epoch=s.epoch}
+        UIApplication.shared.isIdleTimerDisabled=s.service
+        guard let track=s.now,let q=track.qid else {
+            if !identity.isEmpty {identity="";heard=false;lastPause=nil;guest.stop()}
+            return
+        }
+        guard MusicAuthorization.currentStatus == .authorized else {musicNotice="Enable Apple Music for playback.";return}
+        if q != identity {
+            if personal.playbackState == .playing {wasPlaying=true;personal.pause()}
+            identity=q;heard=false;lastPause=nil;pendingFinish=nil
+            guest.setQueue(with:[track.id])
+            guest.repeatMode = .none
+        }
+        if lastPause != s.paused {
+            lastPause=s.paused
+            if s.paused {guest.pause()} else {guest.play()}
+        }
+    }
+    func retryAudio(){identity="";if let s=snapshot {sync(s)}}
+    @objc private func changed() {
+        if guest.playbackState == .playing {heard=true}
+        if heard && lastPause==false && guest.playbackState == .stopped && !identity.isEmpty {
+            heard=false;pendingFinish=identity
+        }
+    }
+}
