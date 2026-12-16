@@ -369,6 +369,18 @@ dialog form {
     margin: 4px 0;
   }
 }
+.addressChoices {display:grid;gap:1px;border:1px solid #655660;border-radius:12px;overflow:hidden;margin:4px 0 12px;background:#413844}
+.addressChoices[hidden]{display:none!important}
+.addressChoices button {border-radius:0;background:#241e2b;color:#fff;border:0;min-height:48px;text-align:left;padding:12px 14px;font-size:15px;font-weight:500;line-height:1.35;white-space:normal;margin:0}
+.addressChoices button:hover,.addressChoices button[aria-selected=true]{background:#f2d478;color:#19141d}
+input.address{font-size:16px}
+#quote{white-space:pre-line}
+#settings {max-width:min(94vw,540px);max-height:90dvh;overflow:auto;background:#1e1925;color:#fff;border-radius:20px;padding:20px}
+#settings form,#settings section:not([hidden]){display:grid;gap:14px}
+#settings summary{padding:12px 0;color:#f2d478}
+#settings input,#book input{min-width:0;max-width:100%}
+#settings button,#book button{height:auto}
+#settings [hidden],#book [hidden]{display:none!important}
 body {
   background: #14101a;
   color: #faf6ff;

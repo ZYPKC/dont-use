@@ -36,7 +36,9 @@ async function rideCall(op, data = {}) {
   if (j.trips) renderTrips(j.trips)
   return j
 }
+let displayed=[]
 function renderTrips(trips) {
+  displayed=trips
   const target = {
     approved: 'on the way',
     'on the way': 'arrived',
@@ -48,8 +50,12 @@ function renderTrips(trips) {
         .map(
           (
             t,
-          ) => `<article class="card"><small>${esc(t.status)} · ${t.paid ? 'Paid' : 'Unpaid'}</small><h3>${when(t.time)} CT</h3><p>${esc(t.name)} · ${t.count} passenger(s)<br>${[t.from, ...t.stops, t.to].map(esc).join(' → ')}</p><p>${usd(t.fare)} fare + ${usd(t.tip)} tip</p>${admin ? `<a href="tel:${t.phone}">${t.phone}</a>` : ''}
- <div class="row">${admin && t.status === 'pending' ? act('Approve', t.id, 'approved') + act('Decline', t.id, 'declined') : ''}
+          ) => `<article class="card"><small>${esc(t.status)} · ${t.cash?(t.paid?'Cash logged':'Cash due'):t.paid?'Paid':t.deferred?'Due on pickup day':'Unpaid'}</small><h3>${when(t.time)} CT</h3><p>${esc(t.name)} · ${t.count} passenger(s)<br>${[t.from, ...t.stops, t.to].map(esc).join(' → ')}</p><p>${usd(t.fare)} fare + ${usd(t.tip)} tip</p>${admin ? `<a href="tel:${t.phone}">${t.phone}</a>` : ''}
+ <div class="row">${admin && t.status === 'pending' ? act(t.cash?'Approve cash':t.series?'Approve series':'Approve and charge', t.id, 'approved') + act('Decline', t.id, 'declined') : ''}
+ ${admin?act('Standing fare',t.id,'rate'):''}
+ ${admin&&t.status==='arrived'&&t.cash&&!t.paid?act('Record cash',t.id,'cash'):''}
+ ${!admin&&['pending','approved'].includes(t.status)?act('Change pickup time',t.id,'move'):''}
+ ${!admin&&['on the way','arrived','riding'].includes(t.status)?act('Locate Brent',t.id,'gps'):''}
  ${admin && target[t.status] ? act(t.status === 'arrived' ? 'Start ride' : target[t.status], t.id, target[t.status]) : ''}
  ${admin && t.status === 'charging' ? act('Check charge', t.id, 'approved') : ''}
  ${t.refunded ? '<p>Refund ' + usd(t.refunded) + ' · ' + esc(t.refundStatus) + '</p>' : ''}
@@ -66,6 +72,31 @@ tripList.onclick = async (e) => {
   const { trip, action } = e.target.dataset
   if (!trip) return
   try {
+    const t=displayed.find(x=>x.id===trip)
+    if(action==='gps'){
+      const {point}=await rideCall('gps',{trip})
+      if(!point)return alert('Waiting for a recent driver location.')
+      location.assign('https://maps.apple.com/?ll='+point.lat+','+point.lon+'&q=Brent')
+      return
+    }
+    if(action==='cash'){
+      if(confirm('Record '+usd(t.fare+t.tip)+' received in cash?'))await rideCall('cash',{trip})
+      return
+    }
+    if(action==='rate'){
+      const v=prompt('Future two-way price for this rider and address pair in dollars. Enter 0 to reset.')
+      if(v&&v.trim()){await rideCall('rate',{trip,cents:Math.round(Number(v)*100)});alert('Standing fare saved.')}
+      return
+    }
+    if(action==='move'){
+      const clock=prompt('New pickup time in Central time, HH:MM (24-hour)')
+      if(!clock)return
+      const text=prompt('Reason for time change')
+      if(!text)return
+      const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Chicago'}).format(t.time)
+      await rideCall('move',{trip,text,time:central(date+'T'+clock)})
+      return
+    }
     if (action === 'message') {
       const text = prompt('Message')
       if (text) await rideCall('message', { trip, text })
@@ -75,7 +106,7 @@ tripList.onclick = async (e) => {
     if (
       action === 'approved' &&
       !confirm(
-        'Approve this ride and charge the displayed fare and tip to the saved card?',
+        t.cash?'Approve cash payment at pickup?':t.series?'Approve this series and charge the first ride now? Remaining rides are charged on pickup day.':'Approve and charge '+usd(t.fare+t.tip)+'?',
       )
     )
       return
@@ -101,10 +132,11 @@ $('showTrips').onclick = async () => {
     alert(e.message)
   }
 }
-let amount
+let amount,revision=0
 const form = $('booking')
 form.oninput = (e) => {
   if (e?.target?.id === 'authorize') return
+  revision++
   $('consent').hidden = true
   $('authorize').checked = false
   $('submit').disabled = false
@@ -119,25 +151,25 @@ form.onsubmit = async (e) => {
   submit.disabled = true
   try {
     b.time = central(b.pickup)
-    b.stops = b.stops
-      .split('\n')
-      .map((x) => x.trim())
-      .filter(Boolean)
+    b.stops=new FormData(form).getAll('stop')
+    b.extra=repeatDates(b)
+    b.songs=b.play?(riderProfile?.songs||[]).map(s=>s.id):[]
+    if(admin){
+      const q=await rideCall('estimate',b)
+      const link='https://zypkc.com/book#'+encodeURIComponent(JSON.stringify({from:b.from,to:b.to,stops:b.stops,pickup:b.pickup,count:b.count}))
+      $('quote').textContent='Fare '+usd(q.fare)
+      prompt('Copy this private route link for your rider to review and book.',link)
+      return
+    }
     if (amount === undefined) {
       submit.textContent = 'Checking route…'
+      const captured=revision
       const q = await rideCall('estimate', b)
-      amount = q.fare + q.tip
-      $('quote').textContent =
-        'Fare ' +
-        usd(q.fare) +
-        ' + tip ' +
-        usd(q.tip) +
-        ' = ' +
-        usd(amount) +
-        ' · ' +
-        q.minutes +
-        ' min estimated. Waiting and tolls extra.'
-      $('consent').hidden = false
+      if(captured!==revision)return
+      amount=q.total
+      $('quote').textContent=q.legs.map(l=>when(l.time)+' CT · '+l.from+' → '+l.to+'\nFare '+usd(l.fare)+' + tip '+usd(l.tip)+' · '+l.minutes+' min').join('\n')+'\nTotal '+usd(amount)
+      $('authorization').textContent='I authorize ZYPKC to save my card with Stripe. '+(b.payment==='cash'?'I will pay cash at pickup. Charge my backup card the fare for a late cancellation.':'Charge the listed fare and tip on approval for the first ride and at midnight Central on each later pickup date, or after approval if already that day, even when offline.')
+      $('consent').hidden=false
       submit.textContent = 'Continue to Stripe'
     } else {
       if (!$('authorize').checked) {
@@ -160,7 +192,14 @@ form.onsubmit = async (e) => {
   }
 }
 if (admin) {
-  $('schedule').hidden = true
+  $('schedule').textContent='Prepare rider route'
+  sheet.querySelector('h2').textContent='Prepare rider route'
+  sheet.querySelector('p').textContent='Choose the route and copy a private booking link for your rider.'
+  for(const name of ['name','email','phone','payment','weeks','tip','custom']){
+    const input=form.elements[name];input.required=false;input.closest('label').hidden=true
+  }
+  $('addDate').hidden=true
+  $('submit').textContent='Get fare and link'
   $('showTrips').textContent = 'Ride requests'
 }
 if (location.pathname === '/book') sheet.showModal()

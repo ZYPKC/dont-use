@@ -3,6 +3,7 @@ for(const decline of [false,true])test('Stripe approval '+(decline?'declines':'s
  const db=new DatabaseSync(':memory:')
  db.exec(fs.readFileSync('hosted/drizzle/0001.sql','utf8'))
  const DB={prepare(sql){let v=[];const stmt=db.prepare(sql);return {bind(...data){v=data;return this},all(){return {results:stmt.all(...v)}},first(){return stmt.get(...v)},run(){return {meta:stmt.run(...v)}}}}}
+  db.exec(fs.readFileSync('hosted/drizzle/0002.sql','utf8'))
  let ride,pi,charges=0,refunds=0
  const mock=async(url,o)=>{
  const p=new URL(url).pathname,data=Object.fromEntries(new URLSearchParams(o.body))
@@ -18,7 +19,7 @@ for(const decline of [false,true])test('Stripe approval '+(decline?'declines':'s
  if(p==='/v1/refunds'){refunds++;assert.equal(+data.amount,1680);return ok({status:'succeeded'})}
  throw Error(p)
  }
- const code=['payments','booking','worker'].map(n=>fs.readFileSync('hosted/'+n+'.mjs','utf8')).join('\n').replace('export default {','return {')
+ const code=['payments','extras','booking','worker'].map(n=>fs.readFileSync('hosted/'+n+'.mjs','utf8')).join('\n').replace('export default {','return {')
  const app=Function('fetch',code)(mock)
  const env={DB,STRIPE_SECRET:'fake',DRIVER_DIGEST:require('crypto').createHash('sha256').update('private').digest('hex')}
  const sid=crypto.randomUUID()
