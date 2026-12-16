@@ -41,7 +41,8 @@ const server = spawn(process.execPath, ['server.js'], {
     await button(p, 'Pause')
     await button(d, 'End ride')
     await button(p, 'Home')
-    await button(p, 'Book a ride  →')
+    await button(p, 'Log in or create an account')
+    await p.locator('dialog [data-act=register]').click()
     for (const [k, v] of Object.entries({
       name: 'Demo Rider',
       phone: '5551234567',

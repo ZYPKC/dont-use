@@ -13,3 +13,7 @@ DerivedData/
 ios/build/
 ios/*.xcodeproj/
 ios/Info.plist
+*.p12
+*.mobileprovision
+*.cer
+*.pfx

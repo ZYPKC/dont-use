@@ -25,6 +25,7 @@ targets:
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1"
+        DEVELOPMENT_TEAM: "7GV3WPH5JN"
         CODE_SIGN_STYLE: Automatic
 schemes:
   ZYPKC:

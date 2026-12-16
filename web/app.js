@@ -64,10 +64,11 @@ const ride = () => state.rides.find((x) => x.id === chosen),
 const doRide = (op, args = {}) => api('ride', { op, id: chosen, ...args })
 const music = (op, args = {}) =>
   api('music', { epoch: state.music.epoch, op, ...args })
-const art = `<svg viewBox="0 0 520 330" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><pattern id="streets" width="118" height="82" patternTransform="rotate(-24)" patternUnits="userSpaceOnUse"><path fill="none" stroke="#295748" stroke-width="4" d="M0 0H118V82H0ZM50 0V82M0 40H118"/></pattern></defs><rect width="100%" height="100%" fill="url(#streets)"/><path d="M455 -20Q245 70 400 195T288 380" stroke="#276757" fill="none" stroke-width="32"/><path d="M111 253L211 208Q228 199 218 179L190 117Q182 100 207 90L339 31" stroke="#d6fa76" stroke-width="6" fill="none" stroke-linecap="round"/><circle cx="111" cy="253" r="13" fill="#123e34" stroke="white" stroke-width="6"/><circle cx="339" cy="31" r="13" fill="#d6fa76" stroke="#124736" stroke-width="5"/><g transform="translate(235 170) rotate(-24)"><rect x="-44" y="-26" width="42" height="77" rx="12" fill="#102c26"/><rect x="-48" y="-31" width="39" height="75" rx="12" fill="#fff"/><path d="M-44 -10H-13L-17 0H-40ZM-40 19H-17L-14 29H-43Z" fill="#183d31"/></g></svg>`
+const art =
+  '<img class="brent" src="/brent.png" alt="Driver Brent with three passengers singing along">'
 function home() {
   const u = state.me
-  return `<section class="hero">${art}<small>ZYPKC &nbsp; / &nbsp; Private rides</small><h1>${u ? 'Hi, ' + esc(u.name.split(' ')[0]) + '.' : 'Your ride.'}<br>Your soundtrack.</h1><p>Plan your next trip or pick a song from the back seat.</p><div class="row">${btn('Book a ride  →', u ? 'book' : 'register', '', 'lime')}${btn('In the car? Join', 'join', '', 'quiet')}</div></section>
+  return `<section class="welcome"><div class="portrait">${art}<div class="intro"><small>Your ride. Your vibe.</small><h1>Welcome to<br>Driver <em>Brent’s car.</em></h1></div></div><div class="welcomeActions"><h3>Welcome aboard.</h3><p>Choose a song from the back seat or plan your next ride.</p>${btn('In the car? Join', 'join')} ${btn(u ? 'Book a ride' : 'Log in or create an account', u ? 'book' : 'login', '', 'quiet')}${tip()}</div></section>
  <div class="grid"><section class="card"><small>On the calendar</small><h2>${u ? 'Your next pickup' : 'Plan ahead'}</h2>${
    state.rides
      .filter(
@@ -79,7 +80,7 @@ function home() {
      .join('') ||
    '<p>Book one way, round trip or a recurring schedule up to 600 days ahead.</p>'
  }${btn(u ? 'All rides' : 'Sign in', u ? 'page' : 'login', 'Rides', 'quiet')}</section>
- <section class="card player"><small>Passenger music</small><h2>Take the aux.</h2><p>Join without an account. Queue your favorite tracks and control your own requests.</p>${btn('Open music', 'join', '', 'lime')} ${tip()}</section></div>
+ <section class="card player"><small>Passenger music</small><h2>Take the aux.</h2><p>Join without an account. Queue your favorite tracks and control your own requests.</p>${btn('Open music', 'join', '', 'lime')}</section></div>
  ${
    u
      ? '<section class="card"><h3>Updates</h3>' +
@@ -95,9 +96,7 @@ function home() {
  }`
 }
 function tip() {
-  return state.tipURL
-    ? `<a class="btn quiet" href="${esc(state.tipURL)}">Tip your driver</a>`
-    : btn('Tip your driver', 'tip', '', 'quiet')
+  return '<a class="btn tip" target="_blank" rel="noopener noreferrer" href="https://www.eztipr.com/u/driverbrent">Tip Driver Brent</a>'
 }
 function dashboard() {
   const open = state.rides.filter((r) => r.status === 'pending').length
@@ -151,7 +150,11 @@ function draw() {
       : page === 'Driver'
         ? dashboard()
         : page === 'Music'
-          ? player() + (!u ? btn('Create an account', 'register') : '')
+          ? '<div class="musicBanner">' +
+            art +
+            '</div>' +
+            player() +
+            (!u ? btn('Create an account', 'register') : '')
           : page === 'Rides'
             ? `<div class="row spread"><h2>Ride schedule</h2>${btn('New ride', 'book')}</div><div class="grid">${cards()}</div>`
             : page === 'Account'

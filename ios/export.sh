@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-: "${TEAM_ID:?Set your Apple developer TEAM_ID}"
+TEAM_ID="${TEAM_ID:-7GV3WPH5JN}"
 command -v xcodegen >/dev/null || { echo 'Install XcodeGen first.'; exit 1; }
 xcodegen generate
 mkdir -p build

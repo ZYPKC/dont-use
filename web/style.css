@@ -369,3 +369,179 @@ dialog form {
     margin: 4px 0;
   }
 }
+body {
+  background: #14101a;
+  color: #faf6ff;
+  font-family: system-ui, sans-serif;
+}
+.brand {
+  transform: none;
+  font-size: 23px;
+  font-weight: 1000;
+}
+.brand span,
+.intro em,
+.hero small,
+.player small,
+small,
+.tag {
+  color: #f7d36c;
+  font-style: normal;
+}
+#nav button {
+  color: #fff;
+}
+#nav .on,
+button,
+.btn,
+.lime,
+.tip {
+  background: #f1d478;
+  color: #1a1020;
+}
+.quiet {
+  background: #352c43;
+  color: #fff;
+}
+.card,
+dialog,
+.player,
+.card .card {
+  background: #201a29;
+  color: white;
+  border-color: #43364e;
+}
+.muted,
+footer,
+.player p {
+  color: #d6cbe0;
+}
+.pill {
+  background: #443750;
+  color: #fff;
+}
+.hero {
+  background: #21182e;
+}
+.welcome {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  border: 1px solid #45394d;
+  border-radius: 20px;
+  overflow: hidden;
+  margin-bottom: 24px;
+}
+.portrait {
+  position: relative;
+  isolation: isolate;
+  min-height: 370px;
+  overflow: hidden;
+}
+img.brent {
+  width: 100%;
+  max-width: none;
+  display: block;
+  object-fit: cover;
+}
+.portrait .brent {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  z-index: -2;
+  object-position: 50% 40%;
+}
+.portrait:after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(transparent 39%, #14101a99 65%, #14101a 98%);
+  z-index: -1;
+}
+.intro {
+  position: absolute;
+  bottom: 0;
+  padding: 0 6% 16px;
+}
+.intro small {
+  font-size: 12px;
+  font-weight: 900;
+  margin-bottom: 10px;
+}
+.intro h1 {
+  font-size: clamp(33px, 4.3vw, 54px);
+  font-weight: 950;
+  line-height: 1.04;
+  margin: 0;
+}
+.welcomeActions {
+  padding: 34px 25px;
+  align-self: center;
+}
+.welcomeActions button,
+.welcomeActions .btn {
+  display: block;
+  text-align: center;
+  width: 100%;
+  margin-top: 13px;
+  font-weight: 800;
+}
+.welcomeActions p {
+  color: #e4dcea;
+  font-size: 15px;
+}
+.hero img.brent {
+  position: absolute;
+  right: 0;
+  width: 53%;
+  height: 100%;
+  top: 0;
+  z-index: -1;
+  mask-image: linear-gradient(90deg, transparent, #000 30%);
+}
+.musicBanner {
+  overflow: hidden;
+  max-height: 260px;
+  border-radius: 21px;
+  margin-bottom: 15px;
+}
+.musicBanner img {
+  object-position: center 38%;
+  height: clamp(165px, 35vw, 260px);
+}
+.error {
+  color: #ffb9ad;
+}
+.track {
+  border-color: #493954;
+}
+@media (max-width: 800px) {
+  .welcome {
+    display: block;
+    margin: 0 -12px 20px;
+  }
+  .portrait {
+    min-height: 0;
+    aspect-ratio: 1.46;
+  }
+  .portrait .brent {
+    height: auto;
+    object-fit: contain;
+  }
+  .intro {
+    padding-bottom: 4px;
+  }
+  .intro h1 {
+    font-size: clamp(30px, 8.4vw, 45px);
+  }
+  .welcomeActions {
+    padding: 24px 5%;
+  }
+  .welcomeActions h3 {
+    margin-bottom: 6px;
+  }
+  .hero img.brent {
+    width: 100%;
+    opacity: 0.35;
+    mask-image: linear-gradient(transparent, #000);
+  }
+}

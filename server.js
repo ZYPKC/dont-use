@@ -2,6 +2,7 @@ const express = require('express'),
   crypto = require('node:crypto'),
   fs = require('node:fs'),
   qr = require('qrcode')
+const apple = require('./apple-services').createAppleServices()
 const { DatabaseSync } = require('node:sqlite')
 const {
   day,
@@ -150,7 +151,7 @@ const samples = [
 }))
 const catalog = new Map(samples.map((s) => [s.id, s]))
 async function search(term) {
-  if (!process.env.MUSIC_TOKEN)
+  if (!apple.music)
     return samples.filter((x) =>
       x.title.toLowerCase().includes(term.toLowerCase()),
     )
@@ -158,7 +159,7 @@ async function search(term) {
     'https://api.music.apple.com/v1/catalog/us/search?types=songs&limit=20&term=' +
       encodeURIComponent(term),
     {
-      headers: { Authorization: 'Bearer ' + process.env.MUSIC_TOKEN },
+      headers: { Authorization: 'Bearer ' + apple.musicToken() },
       signal: AbortSignal.timeout(8000),
     },
   )
@@ -174,21 +175,22 @@ async function search(term) {
 const segmentCache = new Map()
 async function route(a, b, demo = 8) {
   if (a === b) return { miles: 0, mins: 0 }
-  if (!process.env.MAPS_ACCESS_TOKEN)
+  if (!apple.maps)
     return { miles: number(demo, 0.01, 9999), mins: Math.ceil(demo * 2) }
   const k = JSON.stringify([a, b])
-  if (segmentCache.has(k)) return segmentCache.get(k)
+  const cached = segmentCache.get(k)
+  if (cached?.until > Date.now()) return cached.value
   const resp = await fetch(
     'https://maps-api.apple.com/v1/directions?' +
       new URLSearchParams({ origin: a, destination: b }),
     {
-      headers: { Authorization: 'Bearer ' + process.env.MAPS_ACCESS_TOKEN },
+      headers: { Authorization: 'Bearer ' + (await apple.mapsToken()) },
       signal: AbortSignal.timeout(8000),
     },
   )
   check(
     resp.ok,
-    'Apple Maps unavailable. Refresh access token or check addresses.',
+    'Apple Maps could not calculate this route. Check the addresses.',
   )
   const item = (await resp.json()).routes?.[0]
   check(item, 'No route')
@@ -196,7 +198,9 @@ async function route(a, b, demo = 8) {
     miles: item.distanceMeters / 1609.344,
     mins: Math.ceil(item.durationSeconds / 60),
   }
-  segmentCache.set(k, value)
+  if (segmentCache.size >= 256)
+    segmentCache.delete(segmentCache.keys().next().value)
+  segmentCache.set(k, { value, until: Date.now() + 5 * minute })
   return value
 }
 async function conflict(r, ignore = [], extra = []) {
@@ -357,8 +361,8 @@ function view(sid) {
           service: S.service,
         }
       : {}),
-    maps: !!process.env.MAPS_ACCESS_TOKEN,
-    apple: !!process.env.MUSIC_TOKEN,
+    maps: apple.maps,
+    apple: apple.music,
     tipURL: process.env.TIP_URL || '',
     now: Date.now(),
   }
@@ -476,9 +480,7 @@ async function handle(req, res) {
   } else if (a === 'search') {
     check(u || d || m.people.some((p) => p.sid === sid && !p.blocked))
     out.songs = await search(
-      clean(b.term || 'music', 100) === 'music' && !process.env.MUSIC_TOKEN
-        ? ''
-        : b.term,
+      b.term?.trim() ? clean(b.term, 100) : apple.music ? 'music' : '',
     )
   } else if (a === 'join') {
     check(S.service, 'Driver service is offline')
@@ -778,10 +780,7 @@ async function handle(req, res) {
         }
         r.location = loc.join(',')
         r.locTime = now
-        if (
-          process.env.MAPS_ACCESS_TOKEN &&
-          (!r.etaChecked || now - r.etaChecked > 60000)
-        ) {
+        if (apple.maps && (!r.etaChecked || now - r.etaChecked > 60000)) {
           const target =
             r.status === 'riding' ? r.stops[r.visits || 0] || r.to : r.from
           try {
