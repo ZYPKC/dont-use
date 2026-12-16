@@ -59,8 +59,15 @@ enum Vault {
         SecItemAdd(q as CFDictionary,nil)
     }
 }
+struct DriverContact: Decodable, Identifiable {
+    var id="",name="",phone="",email="",address="",notes="",revision=""
+    var number:String { String(phone.filter { $0.isNumber }.suffix(10)) }
+}
+struct ContactList: Decodable {let contacts:[DriverContact]}
 @MainActor
 final class DispatchStore: NSObject, ObservableObject {
+    @Published var contacts:[DriverContact]=[]
+    @Published var contactError=""
     @Published var snapshot: Snapshot?
     @Published var error=""
     @Published var musicNotice=""
@@ -107,7 +114,7 @@ final class DispatchStore: NSObject, ObservableObject {
         if connected { Vault.save(key);await authorize() }
     }
     func signOut() {
-        locator.stopUpdatingLocation();Vault.save("");key="";connected=false;trips=[];songs=[];snapshot=nil;reset()
+        locator.stopUpdatingLocation();Vault.save("");key="";connected=false;contacts=[];trips=[];songs=[];snapshot=nil;reset()
     }
     func loop() async {
         if !key.isEmpty { await connect(key) }
@@ -126,10 +133,12 @@ final class DispatchStore: NSObject, ObservableObject {
         if busy && op=="state" {return}
         while busy {do {try await Task.sleep(for:.milliseconds(100))} catch {return}}
         busy=true
+        let contactRequest = op=="contacts" || op=="saveContact"
+        if contactRequest {contactError=""}
         defer {busy=false}
         var req=URLRequest(url:URL(string:"https://zypkc.com/api")!)
         req.httpMethod="POST"
-        req.timeoutInterval=op == "status" ? 60 : 14
+        req.timeoutInterval=["status","addPlaylist"].contains(op) ? 60 : 14
         req.setValue("application/json",forHTTPHeaderField:"Content-Type")
         req.setValue(key,forHTTPHeaderField:"X-Driver-Key")
         var body=args
@@ -144,10 +153,13 @@ final class DispatchStore: NSObject, ObservableObject {
                 if status == 400 && op=="finished" {pendingFinish=nil}
                 let details=try? JSONSerialization.jsonObject(with:data) as? [String:Any]
                 error=details?["error"] as? String ?? "Service unavailable. Retrying."
+                if contactRequest {contactError=error}
                 return
             }
             if op=="gps" || op=="due" {return}
-            if ["trips","message","status","cancel","request","cash","rate"].contains(op) {
+            if contactRequest {
+                contacts=try JSONDecoder().decode(ContactList.self,from:data).contacts
+            } else if ["trips","message","status","cancel","request","cash","rate"].contains(op) {
                 trips=try JSONDecoder().decode(TripList.self,from:data).trips.sorted{$0.time<$1.time}
                 if op=="status" || op=="cancel" {locator.stopUpdatingLocation()}
             } else {
@@ -159,7 +171,7 @@ final class DispatchStore: NSObject, ObservableObject {
                 sync(state)
             }
             if op != "state" && op != "trips" {error=""}
-        } catch {self.error=error.localizedDescription}
+        } catch {self.error=error.localizedDescription;if contactRequest {contactError=self.error}}
     }
     private func reset() {
         pendingFinish=nil;identity="";lastPause=nil;heard=false

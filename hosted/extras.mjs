@@ -1,3 +1,22 @@
+async function contacts(db,b) {
+  if(b.op==='saveContact'){
+    const phone=clean(b.phone,32).replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'')
+    guard(/^\d{10}$/.test(phone),'Enter a 10-digit US phone number.')
+    const email=String(b.email||'').trim()
+    guard(!email || (email.length<=160 && /^\S+@\S+\.\S+$/.test(email)),'Check the email address.')
+    const optional=(v,n)=>v?.trim()?clean(v,n):''
+    const item={id:b.id?clean(b.id,64):uid(),name:clean(b.name,90),phone,email,
+      address:optional(b.address,160),notes:optional(b.notes,2000),revision:uid()}
+    const saved=b.id
+      ?await db.prepare("UPDATE OR IGNORE driver_contacts SET phone=?,body=? WHERE id=? AND json_extract(body,'$.revision')=?")
+        .bind(phone,JSON.stringify(item),item.id,clean(b.revision,64)).run()
+      :await db.prepare('INSERT OR IGNORE INTO driver_contacts VALUES (?,?,?)')
+        .bind(item.id,phone,JSON.stringify(item)).run()
+    guard(saved.meta.changes,'Phone number already saved or contact changed. Refresh Customers and edit the existing contact.')
+  }
+  const rows=await db.prepare("SELECT body FROM driver_contacts ORDER BY json_extract(body,'$.name') COLLATE NOCASE").all()
+  return answer({contacts:rows.results.map(x=>JSON.parse(x.body))})
+}
 const day = (n) =>
   new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Chicago',

@@ -52,6 +52,7 @@ struct SignIn: View {
 struct CarView: View {
     @EnvironmentObject var store:DispatchStore
     @State private var term=""
+    @State private var searching=false
     @State private var ending=false
     var body: some View {
         NavigationStack {
@@ -65,6 +66,9 @@ struct CarView: View {
                             if s.service { Button("End Ride",role:.destructive){ending=true}.buttonStyle(.bordered) }
                         }
                         if !store.musicNotice.isEmpty { Button(store.musicNotice){Task{await store.authorize()}} }
+                        Button {searching=true} label:{
+                            Label("Search Music",systemImage:"magnifyingglass").frame(maxWidth:.infinity)
+                        }.buttonStyle(.borderedProminent)
                     }
                     if s.service {
                         Section("Now playing") {
@@ -95,16 +99,22 @@ struct CarView: View {
                                 }
                             }
                         }
-                        Section("Apple Music") {
-                            TextField("Song or artist",text:$term).submitLabel(.search).onSubmit{Task{await store.call("search",["term":term])}}
-                            Button("Search"){Task{await store.call("search",["term":term])}}
-                            ForEach(store.songs,id:\.id){t in
-                                Button(t.title+" · "+t.artist){Task{await store.call("add",["id":t.id])}}
-                            }
-                        }
                     }
                 }
             }.navigationTitle("ZYPKC Driver")
+            .fullScreenCover(isPresented:$searching){
+                NavigationStack {
+                    List {
+                        if store.snapshot?.service != true {Text("Start service on Drive before playing requests.")}
+                        if !store.error.isEmpty {Text(store.error).foregroundStyle(.red)}
+                        MusicSearch(term:$term)
+                    }
+                    .scrollDismissesKeyboard(.immediately)
+                    .navigationTitle("Search Music")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {ToolbarItem(placement:.confirmationAction){Button("Done"){searching=false}}}
+                }.environmentObject(store).preferredColorScheme(.dark).tint(.yellow)
+            }
             .confirmationDialog("Disconnect all riders and clear the queue?",isPresented:$ending,titleVisibility:.visible){
                 Button("End Ride",role:.destructive){Task{await store.call("end")}}
             }
@@ -132,24 +142,149 @@ struct Schedule: View {
         }
     }
 }
+struct MusicResults: Decodable {
+    var songs:[Track]
+    var playlists:[Track]
+}
+struct MusicSearch: View {
+    @FocusState private var focused:Bool
+    @EnvironmentObject var store:DispatchStore
+    @Binding var term:String
+    @State private var matches=MusicResults(songs:[],playlists:[])
+    @State private var note=""
+    @State private var adding=false
+    var body:some View {
+        Section("Apple Music") {
+            TextField("Song, artist or playlist",text:$term)
+                .focused($focused).onAppear{focused=true}
+                .autocorrectionDisabled()
+                .task(id:term){await search(term)}
+            if !note.isEmpty { Text(note).font(.caption) }
+        }
+        if !matches.playlists.isEmpty {
+            Section("Apple Music playlists") {
+                ForEach(matches.playlists,id:\.id){p in
+                    Button {queue(p,"addPlaylist")} label:{
+                        Label(p.title+" · "+p.artist,systemImage:"music.note.list")
+                    }.disabled(adding || store.snapshot?.service != true)
+                }
+            }
+        }
+        if !matches.songs.isEmpty {
+            Section("Songs") {
+                ForEach(matches.songs,id:\.id){t in
+                    Button(t.title+" · "+t.artist){queue(t,"add")}.disabled(adding || store.snapshot?.service != true)
+                }
+            }
+        }
+    }
+    func queue(_ item:Track,_ op:String) {
+        focused=false
+        adding=true
+        Task {
+            await store.call(op,["id":item.id])
+            if store.error.isEmpty {term=""}
+            adding=false
+        }
+    }
+    func search(_ input:String) async {
+        matches=MusicResults(songs:[],playlists:[])
+        note=""
+        let query=input.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard query.count>=2 else{return}
+        do {
+            try await Task.sleep(for:.milliseconds(260))
+            note="Searching Apple Music…"
+            var request=URLRequest(url:URL(string:"https://zypkc.com/api")!)
+            request.httpMethod="POST"
+            request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+            request.setValue(UUID().uuidString.lowercased(),forHTTPHeaderField:"X-Rider")
+            request.httpBody=try JSONEncoder().encode(["op":"catalog","term":query])
+            let (data,_)=try await URLSession.shared.data(for:request)
+            guard !Task.isCancelled,term==input else{return}
+            matches=try JSONDecoder().decode(MusicResults.self,from:data)
+            note=matches.playlists.isEmpty && matches.songs.isEmpty ? "No matches" : "Tap a song or playlist to add it."
+        } catch {if !Task.isCancelled && term==input {note="Music search unavailable. Try again."}}
+    }
+}
 struct PeopleView: View {
     @EnvironmentObject var store:DispatchStore
+    @State private var editing:DriverContact?
+    @State private var filter=""
+    var directory:[DriverContact] {
+        var byPhone=[String:DriverContact]()
+        for t in store.trips {
+            let item=DriverContact(id:"trip-"+t.id,name:t.name,phone:t.phone,email:t.email)
+            byPhone[item.number]=item
+        }
+        for saved in store.contacts {byPhone[saved.number]=saved}
+        return byPhone.values.filter { c in
+            filter.isEmpty || (c.name+" "+c.phone+" "+c.email).localizedCaseInsensitiveContains(filter)
+        }.sorted{$0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending}
+    }
     var body: some View {
         NavigationStack {
             List {
-                if store.trips.isEmpty {Text("Customers appear here when they request a ride.")}
-                ForEach(Dictionary(grouping:store.trips,by:\.phone).keys.sorted(),id:\.self){phone in
-                    if let t=store.trips.first(where:{$0.phone==phone}){
-                        Section(t.name) {
-                            Link(phone,destination:URL(string:"tel:"+phone)!)
-                            Text(t.email)
-                            ForEach(store.trips.filter{$0.phone==phone}){r in
-                                NavigationLink(r.date.formatted()+" · "+r.status,destination:TripScreen(id:r.id))
-                            }
+                Button {editing=DriverContact()} label:{Label("Add Customer",systemImage:"person.badge.plus")}
+                if directory.isEmpty {Text(filter.isEmpty ? "Save a customer before their first ride.":"No matches")}
+                ForEach(directory){c in
+                    Section(c.name){
+                        Link(c.phone,destination:URL(string:"tel:"+c.number)!)
+                        if !c.email.isEmpty {Text(c.email)}
+                        if !c.address.isEmpty {Text(c.address)}
+                        if !c.notes.isEmpty {Text(c.notes).foregroundStyle(.secondary)}
+                        Button(c.revision.isEmpty ? "Save contact":"Edit customer"){editing=c}
+                        NavigationLink("Prepare ride",destination:RouteBuilder(pickup:c.address))
+                        ForEach(store.trips.filter{String($0.phone.suffix(10))==c.number}){r in
+                            NavigationLink(r.date.formatted()+" · "+r.status,destination:TripScreen(id:r.id))
                         }
                     }
                 }
             }.navigationTitle("Customers")
+             .searchable(text:$filter,prompt:"Name, phone or email")
+             .toolbar {ToolbarItem(placement:.topBarTrailing){Button {editing=DriverContact()} label:{Image(systemName:"plus")}.accessibilityLabel("Add Customer")}}
+             .sheet(item:$editing){c in ContactEditor(item:c).environmentObject(store)}
+             .task {await store.call("contacts")}
+             .refreshable {await store.call("contacts");await store.call("trips")}
+        }
+    }
+}
+struct ContactEditor:View {
+    @EnvironmentObject var store:DispatchStore
+    @Environment(\.dismiss) private var dismiss
+    @State var item:DriverContact
+    @State private var saving=false
+    @State private var warning=""
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section("Customer"){
+                    TextField("Full name",text:$item.name).textContentType(.name)
+                    TextField("Phone number",text:$item.phone).keyboardType(.phonePad).textContentType(.telephoneNumber)
+                    TextField("Email (optional)",text:$item.email).textInputAutocapitalization(.never).keyboardType(.emailAddress)
+                    AddressPicker(label:"Pickup address (optional)",value:$item.address)
+                }
+                Section("Private driver notes"){
+                    TextField("Notes (optional)",text:$item.notes,axis:.vertical).lineLimit(3...8)
+                }
+                if !warning.isEmpty {Text(warning).foregroundStyle(.red)}
+            }
+            .navigationTitle(item.revision.isEmpty ? "Add Customer":"Edit Customer")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction){Button("Cancel"){dismiss()}.disabled(saving)}
+                ToolbarItem(placement:.confirmationAction){
+                    Button(saving ? "Saving…":"Save"){
+                        saving=true
+                        Task {
+                            await store.call("saveContact",["id":item.revision.isEmpty ? "":item.id,"revision":item.revision,"name":item.name,"phone":item.phone,"email":item.email,"address":item.address,"notes":item.notes])
+                            saving=false
+                            warning=store.contactError
+                            if warning.isEmpty {dismiss()}
+                        }
+                    }.disabled(saving || item.name.isEmpty || item.phone.isEmpty)
+                }
+            }
         }
     }
 }

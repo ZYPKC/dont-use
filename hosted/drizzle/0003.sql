@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS driver_contacts (
+  id TEXT PRIMARY KEY,
+  phone TEXT UNIQUE NOT NULL,
+  body TEXT NOT NULL
+);
