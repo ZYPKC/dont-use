@@ -11,6 +11,7 @@ extension View {
     func driverSurface()->some View {
         self.scrollContentBackground(.hidden)
             .background(LinearGradient(colors:[Color.panel,Color.plum,Color.plum],startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea())
+            .listRowBackground(Color.panel)
             .toolbarBackground(Color.plum,for:.navigationBar,.tabBar)
             .toolbarBackground(.visible,for:.navigationBar,.tabBar)
             .tint(Color.brandGold)
@@ -126,6 +127,33 @@ struct SignIn: View {
         }.background(Color.plum.ignoresSafeArea())
     }
 }
+struct DriverBanner: View {
+    let active: Bool
+    var body: some View {
+        VStack(spacing:10) {
+            HStack {
+                HStack(spacing:0) {
+                    Text("ZYP").foregroundStyle(.white)
+                    Text("KC").foregroundStyle(Color.brandGold)
+                }.font(.system(size:25,weight:.black,design:.rounded))
+                Spacer()
+                HStack(spacing:6) {
+                    Circle().fill(active ? Color.green : Color.gray).frame(width:8,height:8)
+                    Text(active ? "On duty" : "Off duty").font(.caption.bold())
+                }.padding(.horizontal,12).padding(.vertical,7).background(Color.panel,in:Capsule())
+            }
+            ZStack(alignment:.bottomLeading) {
+                GeometryReader { frame in
+                    Image("brent").resizable().scaledToFill()
+                        .frame(width:frame.size.width,height:frame.size.height,alignment:.center).clipped()
+                }
+                LinearGradient(colors:[.clear,Color.black.opacity(0.85)],startPoint:.center,endPoint:.bottom)
+                Text("Driver Brent").font(.system(size:24,weight:.heavy,design:.rounded))
+                    .foregroundStyle(Color.white).padding(14)
+            }.frame(height:155).clipShape(RoundedRectangle(cornerRadius:20,style:.continuous))
+        }
+    }
+}
 struct CarView: View {
     @EnvironmentObject var store:DispatchStore
     @State private var term=""
@@ -136,7 +164,10 @@ struct CarView: View {
             List {
                 if let s=store.snapshot {
                     Section {
-                        if !s.service { Cover() }
+                        DriverBanner(active:s.service)
+                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                    }
+                    Section {
                         HStack {
                             Button(s.service ? "End Service":"Start Service") {Task{await store.call("service")}}.buttonStyle(.borderedProminent).foregroundStyle(Color.plum).fontWeight(.semibold)
                             Spacer()
@@ -171,7 +202,7 @@ struct CarView: View {
                                     Button("Skip"){Task{await store.call("skip",["qid":t.qid ?? ""])}}
                                     Button("Retry audio"){store.retryAudio()}
                                 }.buttonStyle(.bordered)
-                            } else {Text("Waiting for song requests").foregroundStyle(Color.brandGold)}
+                            } else {Label("Ready for requests",systemImage:"waveform").font(.headline).foregroundStyle(Color.brandGold)}
                         }
                         Section("Passengers · \(s.people.count)") {
                             Button(s.disabled ? "Enable controls":"Disable passenger controls"){Task{await store.call("disable")}}
@@ -195,7 +226,7 @@ struct CarView: View {
                         }
                     }
                 }
-            }.driverSurface().navigationTitle("ZYPKC Driver")
+            }.driverSurface().listSectionSpacing(14).toolbar(.hidden,for:.navigationBar)
             .fullScreenCover(isPresented:$searching){
                 NavigationStack {
                     List {
