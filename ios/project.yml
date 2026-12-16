@@ -1,0 +1,35 @@
+name: ZYPKC
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  ZYPKC:
+    type: application
+    platform: iOS
+    sources: [Driver.swift]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: ZYPKC Driver
+        UILaunchScreen: {}
+        NSAppleMusicUsageDescription: Play rider song requests through the driver's Apple Music subscription.
+        NSLocationWhenInUseUsageDescription: Share the driver's location with the assigned rider during pickup and travel.
+        NSLocalNetworkUsageDescription: Connect to the driver's test server on private Wi-Fi.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UIBackgroundModes: [audio]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zypkc.driver
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+schemes:
+  ZYPKC:
+    build:
+      targets:
+        ZYPKC: all
+    archive:
+      config: Release

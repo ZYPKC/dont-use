@@ -1,0 +1,15 @@
+node_modules/
+.tools/
+data/
+.env*
+!.env.example
+*.log
+*.p8
+*.pem
+.DS_Store
+xcuserdata/
+DerivedData/
+
+ios/build/
+ios/*.xcodeproj/
+ios/Info.plist

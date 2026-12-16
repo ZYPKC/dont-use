@@ -1,0 +1,42 @@
+{
+  "name": "zypkc-rider-and-driver",
+  "version": "1.0.0",
+  "description": "ZYPKC local driver and rider preview",
+  "main": "server.js",
+  "directories": {
+    "doc": "docs",
+    "test": "tests"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js",
+    "browser": "node tests/browser.cjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ZYPKC/driverrider.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "UNLICENSED",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/ZYPKC/driverrider/issues"
+  },
+  "homepage": "https://github.com/ZYPKC/driverrider#readme",
+  "dependencies": {
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
+    "luxon": "^3.7.2",
+    "qrcode": "^1.5.4"
+  },
+  "private": true,
+  "devDependencies": {
+    "playwright-core": "^1.66.0",
+    "prettier": "^3.10.3"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

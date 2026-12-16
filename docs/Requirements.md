@@ -1,0 +1,27 @@
+# ZYPKC product requirements
+
+The intended public address is zypkc.com. The local repository points to https://github.com/ZYPKC/driverrider. This document records the target behavior. Check the README for the current implementation and limitations.
+
+## Driver and rider experience
+One driver uses an iPhone app for private and third-party trips. Riders use the web. Start service once a day. Accept multiple passengers from one permanent QR without a GPS check, registration, payment or driver approval. Assign increasing numbers across rides and restarts. A booking rider automatically joins when the trip begins. Passengers can search all of Apple Music with no explicit filter, no volume control and no queue cap. The driver retains control through the phone and car audio.
+
+A ride-specific playlist takes priority over a favorite. Otherwise leave personal music playing until the first request. Interrupt personal music immediately. Finish a current rider playlist song before requests. Use FIFO, then resume the playlist. When exhausted, stay silent until another request or End Ride. Enforce ownership of pause, skip and removal. Drivers can reorder, disconnect, disable controls temporarily and clear all guest state at ride end. End Ride resumes personal music from its saved position. Guest and post-trip tipping use an external link.
+
+## Accounts and scheduling
+Require first and last name, verified email and verified phone. Allow phone code or email and password login, multiple saved cards, a default card, favorite places and editable playlists. The driver can create customers, keep private notes, send a secure review and payment link to unregistered riders and block future access. Blocking cancels all future trips and refunds them in full without a separate block notice.
+
+Follow the [rider terms](Rider-policies.md) for pickup rules, recurrence, cancellation and payments. Allow arbitrary repeat patterns and exceptions. Require a passenger count from one through four. No geographic limits or restricted hours. Keep competing requests pending. One driver acceptance covers each entire series or round trip. Decline only overlapping dates and expire pending pickups. Allow short notice, conflicts and unavailable periods under driver control. Allow free same-date changes without approval and require a reason with replies. Apply changes to available dates only. A date change releases the original and requires fresh approval.
+
+## Trip operations
+Route through Apple Maps with a visible live pickup map, ETA, driver guidance, distance and route progress. Only the assigned rider should see location during an active trip. Apply the [internal fare schedule](Driver-handbook.md), locked rates and permanent two-way overrides. Display totals without rate tables. Rider sees the revised fare before requesting a destination change. Driver sees route conflicts, approves or declines, then settles differences at completion. Record driver-entered tolls and cash. Record waiting in whole started minutes. Require payment before moving into the active trip.
+
+## Communications and money
+Use the owner's Stripe account for card processing with explicit consent and retained payment references. Reconcile each leg independently and prevent duplicate charges. Preserve the approved quote, changes, payments and refunds. Use cash only for direct single trips with a backup card. Offer 15%, 20%, 25%, custom or no tip on every leg. Email an itemized receipt.
+
+Use a local 816 Twilio number for ride notices and two-way replies. Calls to the messaging number play the handbook greeting then disconnect. Voice calls go to 816-490-5539. Notify the driver on iPhone of inbound messages. Cover approval, payment failure, cancellation reason, refund, departure, arrival, wait milestones, ride completion and replies. Apply the draft [consent rules](Privacy-and-consent.md).
+
+## Deployment decisions and limits
+- The preview assumes Central time, both legs reverse the same stops, and percentage tips are calculated on the booking fare including planned stop charges. The demo retains the selected tip amount after route changes. Confirm the policy for price increases, missed stops, cross-midnight trips, cancellations after time changes and unsuccessful end-of-trip collections before real charges.
+- Public launch needs secure hosting, true contact verification, server-controlled routing, payment reconciliation, authorization review, database backups, rate limits, redaction, consent history, a data retention policy and protection against permanent QR reuse without passenger GPS. Keep test authentication off public infrastructure.
+- Review operating territory and permissions, insurance, accessibility, transport rules and commercial music licensing before customer use. Apple's [media terms](https://www.apple.com/legal/internet-services/itunes/us/terms.html) restrict ordinary personal subscriptions. Review [MusicKit terms](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/) before enabling catalog playback for paid trips.
+- Live services have separate costs and consent requirements. Review [Stripe pricing](https://stripe.com/pricing), [saved payment authorization](https://docs.stripe.com/payments/save-and-reuse), [Twilio US pricing](https://www.twilio.com/en-us/sms/pricing/us) and [messaging consent](https://www.twilio.com/en-us/legal/messaging-policy). No paid service is enabled.
