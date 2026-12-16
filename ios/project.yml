@@ -25,7 +25,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.zypkcr-d.driver
         SWIFT_VERSION: "5.0"
         MARKETING_VERSION: "4.0"
-        CURRENT_PROJECT_VERSION: "2"
+        CURRENT_PROJECT_VERSION: "3"
         TARGETED_DEVICE_FAMILY: "1"
         DEVELOPMENT_TEAM: "7GV3WPH5JN"
         CODE_SIGN_STYLE: Automatic

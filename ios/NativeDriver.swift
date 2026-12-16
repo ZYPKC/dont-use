@@ -2,6 +2,20 @@ import SwiftUI
 import MapKit
 import CoreImage.CIFilterBuiltins
 
+extension Color {
+    static let brandGold=Color(red:0.97,green:0.83,blue:0.45)
+    static let plum=Color(red:0.088,green:0.068,blue:0.11)
+    static let panel=Color(red:0.155,green:0.124,blue:0.190)
+}
+extension View {
+    func driverSurface()->some View {
+        self.scrollContentBackground(.hidden)
+            .background(LinearGradient(colors:[Color.panel,Color.plum,Color.plum],startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea())
+            .toolbarBackground(Color.plum,for:.navigationBar,.tabBar)
+            .toolbarBackground(.visible,for:.navigationBar,.tabBar)
+            .tint(Color.brandGold)
+    }
+}
 @main
 struct ZYPKCApp: App {
     @StateObject var store=DispatchStore()
@@ -16,7 +30,7 @@ struct ZYPKCApp: App {
                         Options().tabItem { Label("Settings",systemImage:"gear") }
                     }
                 } else { SignIn() }
-            }.environmentObject(store).preferredColorScheme(.dark).tint(.yellow)
+            }.environmentObject(store).preferredColorScheme(.dark).tint(Color.brandGold)
             .task { await store.loop() }
             .overlay(alignment:.top) {
                 if !store.error.isEmpty {
@@ -39,14 +53,14 @@ struct SignIn: View {
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:20) {
-                Text("ZYPKC").font(.largeTitle.bold()).foregroundStyle(.yellow)
+                Text("ZYPKC").font(.largeTitle.bold()).foregroundStyle(Color.brandGold)
                 Cover()
                 Text("Welcome, Brent.").font(.title.bold())
                 SecureField("Driver access code",text:$code).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Connect to zypkc.com"){Task{await store.connect(code)}}.buttonStyle(.borderedProminent).disabled(store.busy)
+                Button("Connect to zypkc.com"){Task{await store.connect(code)}}.buttonStyle(.borderedProminent).foregroundStyle(Color.plum).fontWeight(.semibold).disabled(store.busy)
                 Text("Your code is saved in this iPhone’s Keychain.").foregroundStyle(.secondary)
             }.padding(24)
-        }
+        }.background(Color.plum.ignoresSafeArea())
     }
 }
 struct CarView: View {
@@ -61,26 +75,26 @@ struct CarView: View {
                     Section {
                         if !s.service { Cover() }
                         HStack {
-                            Button(s.service ? "End Service":"Start Service") {Task{await store.call("service")}}.buttonStyle(.borderedProminent)
+                            Button(s.service ? "End Service":"Start Service") {Task{await store.call("service")}}.buttonStyle(.borderedProminent).foregroundStyle(Color.plum).fontWeight(.semibold)
                             Spacer()
                             if s.service { Button("End Ride",role:.destructive){ending=true}.buttonStyle(.bordered) }
                         }
                         if !store.musicNotice.isEmpty { Button(store.musicNotice){Task{await store.authorize()}} }
                         Button {searching=true} label:{
                             Label("Search Music",systemImage:"magnifyingglass").frame(maxWidth:.infinity)
-                        }.buttonStyle(.borderedProminent)
-                    }
+                        }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum).fontWeight(.semibold)
+                    }.listRowBackground(Color.panel)
                     if s.service {
                         Section("Now playing") {
                             if let t=s.now {
-                                Text(t.title).font(.title2.bold())
+                                Text(t.title).font(.title2.bold()).foregroundStyle(Color.white)
                                 Text(t.artist)
                                 HStack {
                                     Button(s.paused ? "Play":"Pause"){Task{await store.call("pause",["qid":t.qid ?? ""])}}
                                     Button("Skip"){Task{await store.call("skip",["qid":t.qid ?? ""])}}
                                     Button("Retry audio"){store.retryAudio()}
                                 }.buttonStyle(.bordered)
-                            } else {Text("Waiting for song requests")}
+                            } else {Text("Waiting for song requests").foregroundStyle(Color.brandGold)}
                         }
                         Section("Passengers · \(s.people.count)") {
                             Button(s.disabled ? "Enable controls":"Disable passenger controls"){Task{await store.call("disable")}}
@@ -101,7 +115,7 @@ struct CarView: View {
                         }
                     }
                 }
-            }.navigationTitle("ZYPKC Driver")
+            }.driverSurface().navigationTitle("ZYPKC Driver")
             .fullScreenCover(isPresented:$searching){
                 NavigationStack {
                     List {
@@ -110,10 +124,10 @@ struct CarView: View {
                         MusicSearch(term:$term)
                     }
                     .scrollDismissesKeyboard(.immediately)
-                    .navigationTitle("Search Music")
+                    .driverSurface().navigationTitle("Search Music")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {ToolbarItem(placement:.confirmationAction){Button("Done"){searching=false}}}
-                }.environmentObject(store).preferredColorScheme(.dark).tint(.yellow)
+                }.environmentObject(store).preferredColorScheme(.dark).tint(Color.brandGold)
             }
             .confirmationDialog("Disconnect all riders and clear the queue?",isPresented:$ending,titleVisibility:.visible){
                 Button("End Ride",role:.destructive){Task{await store.call("end")}}
@@ -132,13 +146,13 @@ struct Schedule: View {
                     NavigationLink(destination:TripScreen(id:t.id)) {
                         VStack(alignment:.leading,spacing:5){
                             Text(t.date.formatted()).font(.headline)
-                            Text(t.name+" · "+t.status).foregroundStyle(.yellow)
+                            Text(t.name+" · "+t.status).foregroundStyle(Color.brandGold)
                             Text(t.from+" → "+t.to)
                             Text(t.amount+" · "+t.payment)
                         }
                     }
                 }
-            }.navigationTitle("Schedule").refreshable{await store.call("trips")}
+            }.driverSurface().navigationTitle("Schedule").refreshable{await store.call("trips")}
         }
     }
 }
@@ -159,9 +173,9 @@ struct MusicSearch: View {
                 .focused($focused).onAppear{focused=true}
                 .autocorrectionDisabled()
                 .task(id:term){await search(term)}
-            if !note.isEmpty { Text(note).font(.caption) }
+            if term.trimmingCharacters(in:.whitespacesAndNewlines).count>=2 && !note.isEmpty { Text(note).font(.caption) }
         }
-        if !matches.playlists.isEmpty {
+        if term.trimmingCharacters(in:.whitespacesAndNewlines).count>=2 && !matches.playlists.isEmpty {
             Section("Apple Music playlists") {
                 ForEach(matches.playlists,id:\.id){p in
                     Button {queue(p,"addPlaylist")} label:{
@@ -170,7 +184,7 @@ struct MusicSearch: View {
                 }
             }
         }
-        if !matches.songs.isEmpty {
+        if term.trimmingCharacters(in:.whitespacesAndNewlines).count>=2 && !matches.songs.isEmpty {
             Section("Songs") {
                 ForEach(matches.songs,id:\.id){t in
                     Button(t.title+" · "+t.artist){queue(t,"add")}.disabled(adding || store.snapshot?.service != true)
@@ -240,7 +254,7 @@ struct PeopleView: View {
                         }
                     }
                 }
-            }.navigationTitle("Customers")
+            }.driverSurface().navigationTitle("Customers")
              .searchable(text:$filter,prompt:"Name, phone or email")
              .toolbar {ToolbarItem(placement:.topBarTrailing){Button {editing=DriverContact()} label:{Image(systemName:"plus")}.accessibilityLabel("Add Customer")}}
              .sheet(item:$editing){c in ContactEditor(item:c).environmentObject(store)}
@@ -269,7 +283,7 @@ struct ContactEditor:View {
                 }
                 if !warning.isEmpty {Text(warning).foregroundStyle(.red)}
             }
-            .navigationTitle(item.revision.isEmpty ? "Add Customer":"Edit Customer")
+            .driverSurface().navigationTitle(item.revision.isEmpty ? "Add Customer":"Edit Customer")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction){Button("Cancel"){dismiss()}.disabled(saving)}
@@ -378,7 +392,7 @@ struct TripScreen: View {
                     Button("Send"){let reply=text;Task{await store.call("message",["trip":id,"text":reply]);if store.error.isEmpty{text=""}}}.disabled(text.isEmpty)
                 }
             }
-        }.navigationTitle("Ride details")
+        }.driverSurface().navigationTitle("Ride details")
     }
     func change(_ value:String){Task{await store.call("status",["trip":id,"status":value]);if value=="completed" && store.error.isEmpty {await store.call("end")}}}
 }
@@ -395,7 +409,7 @@ struct Options: View {
                 }
                 Button("Allow Apple Music"){Task{await store.authorize()}}
                 Button("Sign out",role:.destructive){store.signOut()}.disabled(store.snapshot?.service==true)
-            }.navigationTitle("Settings")
+            }.driverSurface().navigationTitle("Settings")
         }
     }
     func qr(_ f:CIFilter & CIQRCodeGenerator)->UIImage? {
@@ -464,6 +478,6 @@ struct RouteBuilder: View {
                     ShareLink(item:url){Label("Share private booking link",systemImage:"square.and.arrow.up")}
                 }
             }
-        }.navigationTitle("Prepare route")
+        }.driverSurface().navigationTitle("Prepare route")
     }
 }
