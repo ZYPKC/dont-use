@@ -200,6 +200,8 @@ async function serve(req, env) {
       'scheduleRide',
       'refund',
       'pickupCheckout',
+      'closePayment',
+      'markPaid',
       'checkPayment',
       'message',
       'cancel',

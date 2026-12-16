@@ -244,6 +244,82 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
     assert.equal((await call('trips')).trips.length, 0)
     assert.equal(charges, 0)
     db.prepare('DELETE FROM trips WHERE id=?').run(manual.requestId)
+    if (mode === 'cash') {
+      const walk = {
+        ...manual,
+        requestId: crypto.randomUUID(),
+        walkUp: true,
+        time: 0,
+        name: '',
+        phone: '',
+        email: '',
+      }
+      const trip = walk.requestId
+      assert.ok((await call('scheduleRide', false, walk)).error)
+      assert.ok((await call('estimate', false, walk)).error)
+      assert.equal((await call('estimate', true, walk)).fare, 1400)
+      const created = await call('scheduleRide', true, walk)
+      assert.equal(created.trips?.[0]?.status, 'arrived', created.error)
+      assert.equal(created.trips[0].time, clock)
+      assert.equal((await call('scheduleRide', true, walk)).trips.length, 1)
+      assert.ok((await call('status', true, { trip, status: 'riding' })).error)
+      assert.ok((await call('cash', false, { trip })).error)
+      assert.equal((await call('cash', true, { trip })).trips[0].paid, true)
+      assert.ok((await call('cash', true, { trip })).error)
+      assert.equal(
+        (await call('transactions', true, { walkUpId: trip })).entries[0]
+          .method,
+        'Cash',
+      )
+      for (const status of ['riding', 'completed'])
+        assert.ok((await call('status', true, { trip, status })).trips)
+      assert.equal(charges, 0)
+      db.prepare('DELETE FROM trips WHERE id=?').run(trip)
+    }
+    if (mode === 'paid') {
+      const trip = crypto.randomUUID(),
+        walk = {
+          ...manual,
+          requestId: trip,
+          walkUp: true,
+          name: '',
+          phone: '',
+          time: 0,
+        }
+      await call('scheduleRide', true, walk)
+      const payment = {
+        trip,
+        received: true,
+        amount: 1400,
+        method: 'Tap to Pay',
+      }
+      assert.ok((await call('markPaid', false, payment)).error)
+      assert.ok(
+        (await call('markPaid', true, { ...payment, received: false })).error,
+      )
+      assert.ok((await call('markPaid', true, { ...payment, amount: 1 })).error)
+      assert.ok(
+        (await call('markPaid', true, { ...payment, method: 'unknown' })).error,
+      )
+      assert.equal((await call('markPaid', true, payment)).trips[0].paid, true)
+      assert.ok((await call('markPaid', true, payment)).error)
+      assert.ok((await call('cash', true, { trip })).error)
+      assert.ok((await call('pickupCheckout', true, { trip })).error)
+      const history = (await call('transactions', true, { walkUpId: trip }))
+        .entries[0]
+      assert.equal(history.method, 'Tap to Pay')
+      assert.equal(history.paid, 1400)
+      assert.ok((await call('status', true, { trip, status: 'riding' })).trips)
+      const refund = { trip, cents: 200, base: 0 }
+      assert.ok((await call('refund', true, refund)).error)
+      assert.equal(
+        (await call('refund', true, { ...refund, externalReturned: true }))
+          .trips[0].refunded,
+        200,
+      )
+      assert.equal(charges + refunds, 0)
+      db.prepare('DELETE FROM trips WHERE id=?').run(trip)
+    }
     const estimate = await call('estimate', false, args)
     assert.equal(estimate.fare, 1400)
     assert.ok((await call('paymentHealth')).error)

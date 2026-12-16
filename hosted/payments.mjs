@@ -59,7 +59,7 @@ async function customerFor(env, owner, person) {
     {
       name: person.name,
       ...(person.email ? { email: person.email } : {}),
-      phone: '+1' + person.phone.slice(-10),
+      ...(person.phone ? { phone: '+1' + person.phone.slice(-10) } : {}),
       'metadata[account]': owner,
     },
     'customer-' + owner,

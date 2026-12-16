@@ -258,7 +258,10 @@ async function transactions(env, owner, driver, b) {
   const db = env.DB
   let where = 'owner=?',
     params = [owner]
-  if (driver) {
+  if (driver && b.walkUpId) {
+    where = "id=? AND json_extract(body,'$.walkUp')=1"
+    params = [clean(b.walkUpId, 36)]
+  } else if (driver) {
     const phone = clean(b.phone, 32).replace(/\D/g, '').slice(-10)
     guard(/^\d{10}$/.test(phone))
     const contact = await contactFor(db, phone)
@@ -313,13 +316,14 @@ async function transactions(env, owner, driver, b) {
       method: t.cashReceived
         ? 'Cash'
         : t.paymentLabel || (t.cash && !paid ? 'Cash due' : 'Card'),
+      externalPaid: !!t.externalPaid,
       paidAt: t.cashReceived || t.capturedAt,
       failedAt: t.failedAt,
       reference: driver ? t.billing?.intent : undefined,
       refundable:
         driver &&
         t.paid &&
-        (t.cashReceived || t.billing?.intent) &&
+        (t.cashReceived || t.externalPaid || t.billing?.intent) &&
         t.status !== 'refunding'
           ? Math.max(0, paid - refunded)
           : 0,

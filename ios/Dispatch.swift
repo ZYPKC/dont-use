@@ -24,16 +24,18 @@ struct Pickup: Decodable, Identifiable {
     let id, name, from, to, phone, email, status: String
     let count, minutes, fare, tip: Int
     let paid: Bool
-    let cash,deferred,direct: Bool?
+    let cash,deferred,direct,walkUp: Bool?
     let captured, refunded: Int?
     let refundStatus: String?
     let refundRequest: PendingRefund?
+    let externalPaid:Bool?
+    let paymentLabel:String?
     let cashReceived: Double?
     var refundable: Int { (captured ?? (fare + tip)) - (refunded ?? 0) }
     let paymentURL:String?
     let series: String?
     let legCount: Int?
-    var payment: String { refunded != nil ? (refundable == 0 ? "Full refund" : "Partial refund") : direct == true && !paid ? "Collect at pickup" : cash == true ? (paid ? "Cash received":"Cash due") : paid ? "Paid" : deferred == true ? "Due on pickup day":"Unpaid"}
+    var payment: String { refunded != nil ? (refundable == 0 ? "Full refund" : "Partial refund") : externalPaid == true ? "Paid · "+(paymentLabel ?? "External") : direct == true && !paid ? "Collect at pickup" : cash == true ? (paid ? "Cash received":"Cash due") : paid ? "Paid" : deferred == true ? "Due on pickup day":"Unpaid"}
     var approval: String {cash == true ? "Approve for cash" : series != nil ? "Approve series · first charge "+amount : "Approve and charge "+amount}
     let time: Double
     let stops: [String]
@@ -93,6 +95,31 @@ final class DispatchStore: NSObject, ObservableObject {
     @Published var connected=false
     private let locator=CLLocationManager()
     private var key=Vault.read()
+    func pickupHere() async -> String? {
+        if locator.authorizationStatus == .notDetermined {
+            locator.requestWhenInUseAuthorization()
+            for _ in 0..<80 {
+                if locator.authorizationStatus != .notDetermined { break }
+                try? await Task.sleep(for:.milliseconds(150))
+            }
+        }
+        guard locator.authorizationStatus == .authorizedWhenInUse || locator.authorizationStatus == .authorizedAlways else {return nil}
+        let sensor=CLLocationManager()
+        sensor.desiredAccuracy=kCLLocationAccuracyBest
+        sensor.startUpdatingLocation()
+        defer {sensor.stopUpdatingLocation()}
+        for _ in 0..<50 {
+            if let fix=sensor.location,fix.horizontalAccuracy>=0,fix.horizontalAccuracy<80,abs(fix.timestamp.timeIntervalSinceNow)<20 {
+                let marks=try? await CLGeocoder().reverseGeocodeLocation(fix)
+                if let address=marks?.first, let road=address.thoroughfare, let number=address.subThoroughfare {
+                    return ([number+" "+road]+[address.locality,address.administrativeArea,address.postalCode].compactMap{$0}).joined(separator:", ")
+                }
+                return String(fix.coordinate.latitude)+","+String(fix.coordinate.longitude)
+            }
+            try? await Task.sleep(for:.milliseconds(150))
+        }
+        return nil
+    }
     func shareLocation() async {
         guard let trip=trips.first(where:{["on the way","arrived","riding"].contains($0.status)}) else {
             locator.stopUpdatingLocation()
@@ -198,7 +225,7 @@ final class DispatchStore: NSObject, ObservableObject {
             if op=="gps" || op=="due" {return}
             if contactRequest {
                 contacts=try JSONDecoder().decode(ContactList.self,from:data).contacts
-            } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout","refund"].contains(op) {
+            } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout","closePayment","markPaid","refund"].contains(op) {
                 trips=try JSONDecoder().decode(TripList.self,from:data).trips.sorted{$0.time<$1.time}
                 if op=="status" || op=="cancel" {locator.stopUpdatingLocation()}
             } else {
@@ -256,12 +283,14 @@ final class DispatchStore: NSObject, ObservableObject {
         let item=guest.nowPlayingItem
         let state=guest.playbackState
         let time=guest.currentPlaybackTime
+        if item != nil {sawItem=true}
         if let active=item,active.playbackDuration>0 {
             trackLength=active.playbackDuration
-            sawItem=true
         }
-        let nearEnd=trackLength>0 && lastPosition>=max(trackLength-1.5,trackLength*0.9)
-        if state == .playing {
+        let position=max(lastPosition,time.isFinite ? time : 0)
+        let nearEnd=trackLength>0 && position>=max(trackLength-2,trackLength*0.9)
+        let endedWithoutItem = heard && sawItem && item == nil && nearEnd
+        if state == .playing && !endedWithoutItem {
             if time.isFinite && time>0 {
                 heard=true
                 lastPosition=time
@@ -269,7 +298,7 @@ final class DispatchStore: NSObject, ObservableObject {
             }
             return
         }
-        guard heard, state == .stopped || (state == .paused && (nearEnd || (sawItem && item == nil))) else{return}
+        guard heard, endedWithoutItem || state == .stopped || (state == .paused && (nearEnd || (sawItem && item == nil))) else{return}
         pendingFinish=identity
         Task {await finishTrack()}
     }

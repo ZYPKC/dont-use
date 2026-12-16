@@ -114,11 +114,18 @@ async function bookings(env, me, driver, b) {
   }
   if (b.op === 'scheduleRide' || b.op === 'estimate' || b.op === 'request') {
     const direct = b.op === 'scheduleRide'
-    if (direct) guard(driver)
+    const walkUp = b.walkUp === true
+    if (direct || walkUp) guard(driver && (direct || b.op === 'estimate'))
+    if (walkUp)
+      guard(/^[a-f0-9-]{36}$/i.test(b.requestId), 'Missing walk-up reference')
     const phoneKey = String(b.phone || '')
       .replace(/\D/g, '')
       .slice(-10)
-    const customerKey = driver ? await digest('dispatch:' + phoneKey) : me
+    const customerKey = driver
+      ? await digest(
+          phoneKey ? 'dispatch:' + phoneKey : 'walkup:' + b.requestId,
+        )
+      : me
     if (direct) {
       guard(/^[a-f0-9-]{36}$/i.test(b.requestId), 'Missing booking reference')
       const prior = await db
@@ -132,7 +139,7 @@ async function bookings(env, me, driver, b) {
     }
     const from = clean(b.from),
       to = clean(b.to),
-      time = Number(b.time),
+      time = walkUp ? Date.now() : Number(b.time),
       count = Number(b.count)
     const early = !driver && time < Date.now() + 1200000
     guard(
@@ -295,12 +302,19 @@ async function bookings(env, me, driver, b) {
         b.total === total && tip === 0 && !extra.length,
         'Review the updated fare before scheduling.',
       )
-      const phone = clean(b.phone, 32).replace(/\D/g, '')
-      guard(/^1?\d{10}$/.test(phone), 'Enter a valid US phone number.')
+      const phone =
+        walkUp && !b.phone?.trim() ? '' : clean(b.phone, 32).replace(/\D/g, '')
+      guard(
+        (walkUp && !phone && !b.phone?.trim()) || /^1?\d{10}$/.test(phone),
+        'Enter a valid US phone number.',
+      )
       const trip = {
         id: b.requestId,
         contactId: await contactFor(db, phoneKey),
-        name: clean(b.name, 90),
+        name:
+          walkUp && !b.name?.trim()
+            ? 'Walk-up ' + b.requestId.slice(0, 6).toUpperCase()
+            : clean(b.name, 90),
         phone: phoneKey,
         email: String(b.email || '').slice(0, 160),
         from,
@@ -316,11 +330,13 @@ async function bookings(env, me, driver, b) {
         paid: false,
         direct: true,
         messages: [],
-        status: 'approved',
+        walkUp,
+        ...(walkUp ? { arrival: time } : {}),
+        status: walkUp ? 'arrived' : 'approved',
       }
       const saved = await db
         .prepare(
-          "INSERT OR IGNORE INTO trips SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM trips WHERE pickup<? AND pickup+(json_extract(body,'$.minutes')+10)*60000>? AND json_extract(body,'$.status') IN ('charging','approved','on the way','arrived','riding'))",
+          "INSERT OR IGNORE INTO trips SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM trips WHERE (pickup<? AND pickup+(json_extract(body,'$.minutes')+10)*60000>? AND json_extract(body,'$.status') IN ('charging','approved','on the way','arrived','riding')) OR (?=1 AND json_extract(body,'$.status') IN ('on the way','arrived','riding')))",
         )
         .bind(
           trip.id,
@@ -329,6 +345,7 @@ async function bookings(env, me, driver, b) {
           JSON.stringify(trip),
           time + (minutes + 10) * 60000,
           time,
+          walkUp ? 1 : 0,
         )
         .run()
       guard(saved.meta.changes, 'Schedule changed. Refresh and try again.')
@@ -436,27 +453,31 @@ async function bookings(env, me, driver, b) {
   if (b.op === 'refund') {
     guard(driver && t.status !== 'refunding', 'Driver access required.')
     const reason = b.reason?.trim() ? clean(b.reason, 160) : ''
-    if (t.cashReceived) {
+    if (t.cashReceived || t.externalPaid) {
       guard(
         t.paid &&
-          b.cashReturned === true &&
+          (t.cashReceived
+            ? b.cashReturned === true
+            : b.externalReturned === true) &&
           b.base === (t.refunded || 0) &&
           Number.isSafeInteger(b.cents) &&
           b.cents > 0 &&
           b.cents + b.base <= t.fare + t.tip,
-        'Confirm the amount already returned in cash.',
+        'Confirm the amount already returned to the rider.',
       )
       t.refunded = b.base + b.cents
-      t.refundStatus = 'returned in cash'
+      t.refundStatus = t.externalPaid
+        ? 'returned via ' + t.paymentLabel
+        : 'returned in cash'
       ;(t.refunds ??= []).push({
         id: uid(),
         time: Date.now(),
         cents: b.cents,
         status: t.refundStatus,
-        reason: reason || 'Cash refund',
+        reason: reason || (t.externalPaid ? 'External refund' : 'Cash refund'),
       })
     } else {
-      guard(!b.cashReturned)
+      guard(!b.cashReturned && !b.externalReturned)
       await refundCard(env, t, b.cents, b.base, write, reason)
     }
     await write()
@@ -549,6 +570,18 @@ async function bookings(env, me, driver, b) {
     )
     return jsonReply(await list())
   }
+  if (b.op === 'closePayment') {
+    guard(
+      driver &&
+        t.direct &&
+        !t.paid &&
+        ['approved', 'on the way', 'arrived'].includes(t.status) &&
+        t.billing?.intent,
+    )
+    await reconcilePickup(env, t, true)
+    await write()
+    return jsonReply(await list())
+  }
   if (b.op === 'pickupCheckout' || b.op === 'checkPayment') {
     guard(
       driver &&
@@ -567,7 +600,36 @@ async function bookings(env, me, driver, b) {
     await write()
     return jsonReply(await list())
   }
-  if (b.op === 'cash') {
+  if (b.op === 'markPaid') {
+    guard(
+      driver &&
+        t.direct &&
+        !t.paid &&
+        ['approved', 'on the way', 'arrived'].includes(t.status) &&
+        !t.billing?.intent &&
+        !t.billing?.session &&
+        !t.paymentURL,
+      'Refresh the ride. Only an unpaid ride without an open checkout can be marked paid.',
+    )
+    guard(
+      [
+        'Card',
+        'Tap to Pay',
+        'Apple Pay',
+        'Venmo',
+        'Cash App',
+        'Other',
+      ].includes(b.method) &&
+        b.amount === t.fare + t.tip &&
+        b.received === true,
+      'Confirm the payment method and full amount received.',
+    )
+    t.externalPaid = true
+    t.paymentLabel = b.method
+    t.capturedAt = Date.now()
+    t.captured = b.amount
+    t.paid = true
+  } else if (b.op === 'cash') {
     guard(
       driver &&
         (t.cash ||
@@ -597,7 +659,9 @@ async function bookings(env, me, driver, b) {
         'payment required',
         'refunding',
         'cancel charge',
-      ].includes(t.status) && !t.cashReceived,
+      ].includes(t.status) &&
+        !t.cashReceived &&
+        !t.externalPaid,
     )
     const late =
       t.time - Date.now() < 86400000 &&
@@ -729,7 +793,7 @@ async function bookings(env, me, driver, b) {
     t.status = b.status
   }
   await write()
-  if (b.op === 'status' && t.status === 'riding')
+  if (b.op === 'status' && t.status === 'riding' && !t.direct)
     await rideMusic(db, row.owner, t)
   if (b.op === 'status' && t.status === 'completed')
     await db.prepare('DELETE FROM service WHERE id=2').run()

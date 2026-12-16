@@ -24,6 +24,7 @@ struct RefundPanel: View {
     let pending: Int?
     @ObservedObject var store: DispatchStore
     var cash = false
+    var external = false
     var afterRefund: (() async -> Void)? = nil
     @State private var reason = ""
     @State private var submitting = false
@@ -42,7 +43,7 @@ struct RefundPanel: View {
         return Int((number * 100).rounded())
     }
     var body: some View {
-        Section(cash ? "Cash payment" : "Card payment") {
+        Section(cash ? "Cash payment" : external ? "External payment" : "Card payment") {
             if let total = refunded {
                 LabeledContent("Refunds",value:money(total))
                 Text(refundStatus ?? "").font(.caption)
@@ -52,18 +53,18 @@ struct RefundPanel: View {
                 if pending == nil {
                     TextField("Partial refund in dollars",text:$amount).keyboardType(.decimalPad)
                     TextField("Reason visible to rider (optional)",text:$reason)
-                    Button(cash ? "Log full cash return" : "Refund remaining balance") { review(refundable) }
+                    Button(cash || external ? "Log full return" : "Refund remaining balance") { review(refundable) }
                 }
                 Button(pending == nil ? "Review partial refund" : "Resume refund") { review(cents) }
                     .disabled(cents <= 0 || cents > refundable)
             }
         }
         .disabled(submitting)
-        .confirmationDialog(cash ? "Already returned "+money(requested)+" in cash?" : "Refund "+money(requested)+" to the original card?",isPresented:$confirming,titleVisibility:.visible) {
-            Button(cash ? "Record cash returned" : "Issue refund",role:.destructive) {
+        .confirmationDialog(cash || external ? "Already returned "+money(requested)+" to the rider?" : "Refund "+money(requested)+" to the original card?",isPresented:$confirming,titleVisibility:.visible) {
+            Button(cash || external ? "Record refund" : "Issue refund",role:.destructive) {
                 Task {
                     submitting=true
-                    await store.call("refund",["trip":id,"cents":requested,"base":base,"cashReturned":cash,"reason":String(reason.prefix(160))])
+                    await store.call("refund",["trip":id,"cents":requested,"base":base,"cashReturned":cash,"externalReturned":external,"reason":String(reason.prefix(160))])
                     await afterRefund?()
                     submitting=false
                     reason=""
@@ -146,6 +147,14 @@ struct CarView: View {
                             Label("Search Music",systemImage:"magnifyingglass").frame(maxWidth:.infinity)
                         }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum).fontWeight(.semibold)
                     }.listRowBackground(Color.panel)
+                    Section {
+                        if let ride=store.trips.first(where:{["on the way","arrived","riding"].contains($0.status)}) {
+                            NavigationLink(ride.name+" · "+ride.amount,destination:TripScreen(id:ride.id))
+                        }
+                        NavigationLink(destination:RouteBuilder(walkUp:true)) {
+                            Label("Walk-up Ride",systemImage:"figure.walk").font(.headline)
+                        }
+                    }
                     if s.service {
                         Section("Now playing") {
                             if let t=s.now {
@@ -360,7 +369,7 @@ struct PeopleView: View {
     @State private var filter=""
     var directory:[DriverContact] {
         var byPhone=[String:DriverContact]()
-        for t in store.trips {
+        for t in store.trips where !t.phone.isEmpty {
             let item=DriverContact(id:"trip-"+t.id,name:t.name,phone:t.phone,email:t.email)
             byPhone[item.number]=item
         }
@@ -436,6 +445,40 @@ struct ContactEditor:View {
         }
     }
 }
+struct ReceivedPayment:View {
+    let trip:Pickup
+    @EnvironmentObject var store:DispatchStore
+    @State private var choosing=false
+    @State private var way=""
+    @State private var confirm=false
+    var body:some View {
+        Section("Payment") {
+            if trip.paymentURL != nil {
+                Button("Check and close open checkout"){Task{await store.call("closePayment",["trip":trip.id])}}
+            } else {
+                Button("Mark as Paid · "+trip.amount){choosing=true}
+                    .buttonStyle(.borderedProminent).foregroundStyle(Color.plum)
+                    .confirmationDialog("How did they pay?",isPresented:$choosing,titleVisibility:.visible){
+                        if trip.status=="arrived" && trip.stops.isEmpty { Button("Cash"){select("Cash")} }
+                        ForEach(["Card","Tap to Pay","Apple Pay","Venmo","Cash App","Other"],id:\.self){method in
+                            Button(method){select(method)}
+                        }
+                    }
+                Text("Records money already received. No charge is made.").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .alert("Received "+trip.amount+" by "+way+"?",isPresented:$confirm){
+            Button("Cancel",role:.cancel){}
+            Button("Mark as Paid"){
+                Task {
+                    if way=="Cash" { await store.call("cash",["trip":trip.id]) }
+                    else { await store.call("markPaid",["trip":trip.id,"received":true,"amount":trip.fare+trip.tip,"method":way]) }
+                }
+            }
+        }
+    }
+    func select(_ method:String){way=method;confirm=true}
+}
 struct TripScreen: View {
     let id:String
     @EnvironmentObject var store:DispatchStore
@@ -453,10 +496,10 @@ struct TripScreen: View {
                 Section(t.status.uppercased()){
                     Text(t.date.formatted())
                     Text(t.name+" · \(t.count) passenger(s)")
-                    Link(t.phone,destination:URL(string:"tel:"+t.phone)!)
+                    if !t.phone.isEmpty,let url=URL(string:"tel:"+t.phone){Link(t.phone,destination:url)}
                     Text(t.amount+" · "+t.payment)
                     Text(([t.from]+t.stops+[t.to]).joined(separator:" → "))
-                    if let item=mapItem {
+                    if let item=mapItem, t.walkUp != true || t.status=="riding" {
                         Map {
                             Marker("Next destination",coordinate:item.placemark.coordinate)
                             UserAnnotation()
@@ -480,19 +523,10 @@ struct TripScreen: View {
                     route=try? await MKDirections(request:request).calculate().routes.first
                 }
                 if t.paid && t.status != "refunding" {
-                    RefundPanel(id:t.id,refundable:t.refundable,refunded:t.refunded,refundStatus:t.refundStatus,pending:t.refundRequest?.cents,store:store,cash:t.cashReceived != nil)
+                    RefundPanel(id:t.id,refundable:t.refundable,refunded:t.refunded,refundStatus:t.refundStatus,pending:t.refundRequest?.cents,store:store,cash:t.cashReceived != nil,external:t.externalPaid == true)
                 }
-                if t.direct == true && !t.paid && ["approved","on the way","arrived"].contains(t.status){
-                    Section("Collect at pickup"){
-                        if let value=t.paymentURL,let url=URL(string:value){
-                            PaymentCode(value:value)
-                            ShareLink(item:url){Label("Share secure checkout",systemImage:"square.and.arrow.up")}
-                            Button("Check Stripe payment"){Task{await store.call("checkPayment",["trip":id])}}
-                        }else{
-                            Button("Create Stripe payment QR · "+t.amount){Task{await store.call("pickupCheckout",["trip":id])}}
-                            Text(t.stops.isEmpty ? "You can also record cash when you arrive.":"Card payment required for rides with stops.").font(.caption)
-                        }
-                    }
+                if t.direct == true && !t.paid && ["approved","on the way","arrived"].contains(t.status) {
+                    ReceivedPayment(trip:t)
                 }
                 Section("Ride controls"){
                     if t.status=="pending" {
@@ -503,7 +537,7 @@ struct TripScreen: View {
                     if t.status=="approved" { Button("Head to pickup"){change("on the way")}.disabled(!t.paid && t.cash != true && t.direct != true) }
                     if t.status=="charging" {Button("Check payment"){change("approved")}}
                     if t.status=="payment required" {Text("Payment failed. Ask for a new booking before departure.")}
-                    if t.status=="arrived" && (t.cash == true || (t.direct == true && t.stops.isEmpty && t.paymentURL==nil)) && !t.paid {
+                    if t.status=="arrived" && t.cash == true && t.direct != true && !t.paid {
                         Button("Record "+t.amount+" in cash"){recordCash=true}
                             .confirmationDialog("Cash received?",isPresented:$recordCash){
                                 Button("Confirm cash received"){Task{await store.call("cash",["trip":id])}}
@@ -518,13 +552,13 @@ struct TripScreen: View {
                 }.confirmationDialog(t.approval+"?",isPresented:$confirm,titleVisibility:.visible){
                     Button(t.approval){change("approved")}
                 }
-                if ["pending","approved","arrived","on the way","payment required"].contains(t.status) && !(t.cash == true && t.paid) {
+                if ["pending","approved","arrived","on the way","payment required"].contains(t.status) && !(t.cash == true && t.paid) && t.externalPaid != true {
                     Button("Cancel ride",role:.destructive){cancelRide=true}
                     .confirmationDialog("Cancel and refund any card payment?",isPresented:$cancelRide,titleVisibility:.visible){
                         Button("Cancel and refund",role:.destructive){Task{await store.call("cancel",["trip":id])}}
                     }
                 }
-                Section("Standing fare for this rider") {
+                if !t.phone.isEmpty {Section("Standing fare for this rider") {
                     Text("Future trips between these addresses in either direction. Enter 0 to return to mileage pricing.")
                     TextField("Price in dollars",text:$price).keyboardType(.decimalPad)
                     Button("Save standing fare"){
@@ -533,13 +567,14 @@ struct TripScreen: View {
                         }
                     }
                 }
-                Section("Messages") {
+                }
+                if t.direct != true {Section("Messages") {
                     ForEach(t.messages.indices,id:\.self){i in
                         Text((t.messages[i].driver ? "You: ":"Rider: ")+t.messages[i].text)
                     }
                     TextField("Reply",text:$text)
                     Button("Send"){let reply=text;Task{await store.call("message",["trip":id,"text":reply]);if store.error.isEmpty{text=""}}}.disabled(text.isEmpty)
-                }
+                }}
             }
         }.driverSurface().navigationTitle("Ride details")
     }
@@ -643,12 +678,17 @@ struct RouteBuilder: View {
     @State private var warning=""
     @State private var requestID=UUID().uuidString.lowercased()
     @State private var saved=false
-    init(contact:DriverContact=DriverContact()){
+    let walkUp:Bool
+    @State private var collecting=false
+    @State private var created=false
+    @State private var locating=false
+    init(contact:DriverContact=DriverContact(),walkUp:Bool=false){
+        self.walkUp=walkUp
         _customer=State(initialValue:contact)
         _pickup=State(initialValue:contact.address)
     }
     var fields:[String:Any] {
-        ["name":customer.name,"phone":customer.phone,"email":customer.email,"from":pickup,"to":destination,"stops":stops,"count":count,"time":Int(time.timeIntervalSince1970)*1000,"requestId":requestID]
+        ["walkUp":walkUp,"name":customer.name,"phone":customer.phone,"email":customer.email,"from":pickup,"to":destination,"stops":stops,"count":count,"time":Int(time.timeIntervalSince1970)*1000,"requestId":requestID]
     }
     var inputs:[String] {
         [pickup,destination,customer.phone,customer.name,String(count),String(time.timeIntervalSince1970)]+stops
@@ -658,23 +698,27 @@ struct RouteBuilder: View {
             Section("Rider"){
                 if !store.contacts.isEmpty {
                     Menu("Select a saved customer"){
-                        ForEach(store.contacts){c in Button(c.name+" · "+c.phone){customer=c;pickup=c.address}}
+                        ForEach(store.contacts){c in Button(c.name+" · "+c.phone){customer=c;if !walkUp {pickup=c.address}}}
                     }
                 }
-                TextField("Customer name",text:$customer.name).textContentType(.name)
-                TextField("Phone",text:$customer.phone).keyboardType(.phonePad)
+                TextField(walkUp ? "Rider name (optional)" : "Customer name",text:$customer.name).textContentType(.name)
+                TextField(walkUp ? "Phone (optional)" : "Phone",text:$customer.phone).keyboardType(.phonePad)
                 Stepper("Passengers · \(count)",value:$count,in:1...4)
             }
             Section("Route") {
+                if walkUp {
+                    Button(locating ? "Finding pickup…" : "Use current location") {Task{await locate()}}
+                        .disabled(locating)
+                }
                 AddressPicker(label:"Pickup",value:$pickup)
                 ForEach(stops.indices,id:\.self){i in AddressPicker(label:"Stop",value:$stops[i])}
                 if stops.count<8 {Button("Add stop"){stops.append("")}}
                 if !stops.isEmpty {Button("Remove last stop"){stops.removeLast()}}
                 AddressPicker(label:"Destination",value:$destination)
-                VStack(alignment:.leading,spacing:8){
+                if !walkUp { VStack(alignment:.leading,spacing:8){
                     Text("Pickup · Central time").font(.subheadline)
                     DatePicker("Pickup",selection:$time).labelsHidden().environment(\.timeZone,TimeZone(identifier:"America/Chicago")!)
-                }
+                }}
             }
             Section {
                 Button {submit(false)} label:{
@@ -693,18 +737,28 @@ struct RouteBuilder: View {
                 }
                 if !warning.isEmpty {Text(warning).foregroundStyle(.orange)}
                 Button {submit(true)} label:{
-                    Label("Schedule Ride",systemImage:"calendar.badge.plus").frame(maxWidth:.infinity)
+                    Label(walkUp ? "Create walk-up ride" : "Schedule Ride",systemImage:walkUp ? "banknote" : "calendar.badge.plus").frame(maxWidth:.infinity)
                 }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum).disabled(quote==nil)
-                Text("Save directly to Schedule. Collect payment at pickup. No link is sent and no card is charged.").font(.footnote).foregroundStyle(.secondary)
+                if !walkUp {Text("Save directly to Schedule. Collect payment at pickup. No link is sent and no card is charged.").font(.footnote).foregroundStyle(.secondary)}
             }.listRowBackground(Color.panel)
         }
-        .disabled(working || saved)
+        .disabled(working || saved || created)
         .scrollDismissesKeyboard(.immediately)
-        .driverSurface().navigationTitle("Schedule a ride")
+        .driverSurface().navigationTitle(walkUp ? "Walk-up Ride" : "Schedule a ride")
+        .navigationDestination(isPresented:$collecting){TripScreen(id:requestID)}
+        .onChange(of:collecting){_,open in if created && !open {dismiss()}}
         .navigationBarTitleDisplayMode(.inline)
-        .task{await store.call("contacts")}
+        .task{if walkUp && pickup.isEmpty && !created {await locate()};await store.call("contacts")}
         .onChange(of:inputs){_,_ in quote=nil;warning="";requestID=UUID().uuidString.lowercased()}
         .alert("Ride scheduled",isPresented:$saved){Button("Done"){dismiss()}} message:{Text(customer.name+" · "+time.formatted())}
+    }
+    func locate() async {
+        guard !locating else {return}
+        locating=true
+        let original=pickup
+        defer {locating=false}
+        if let location=await store.pickupHere(), pickup==original && !working && !created {pickup=location}
+        else if pickup.isEmpty {warning="Enter the pickup address or enable Location in Settings."}
     }
     func submit(_ save:Bool){
         guard !working else{return}
@@ -718,7 +772,7 @@ struct RouteBuilder: View {
                     body["total"]=quote.total
                     let reply=try await store.dispatchRequest("scheduleRide",body,as:TripList.self)
                     store.trips=reply.trips.sorted{$0.time<$1.time}
-                    saved=true
+                    if walkUp {created=true;collecting=true} else {saved=true}
                 }else{
                     quote=try await store.dispatchRequest("estimate",body,as:FareQuote.self)
                 }
@@ -741,6 +795,7 @@ struct CustomerLedger: View {
         let reference:String?
         let fare,tip,paid,refunded,pending,refundable:Int
         let resume:Int?
+        let externalPaid:Bool?
         let refunds:[Refund]
     }
     struct Page:Decodable { let entries:[Receipt]; let next:Int? }
@@ -778,7 +833,7 @@ struct CustomerLedger: View {
                     Text("Ride "+t.id).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 if t.refundable > 0 {
-                    RefundPanel(id:t.id,refundable:t.refundable,refunded:t.refunded == 0 ? nil : t.refunded,refundStatus:t.refunds.last?.status,pending:t.resume,store:store,cash:t.method == "Cash",afterRefund:{ await load() })
+                    RefundPanel(id:t.id,refundable:t.refundable,refunded:t.refunded == 0 ? nil : t.refunded,refundStatus:t.refunds.last?.status,pending:t.resume,store:store,cash:t.method == "Cash",external:t.externalPaid == true,afterRefund:{ await load() })
                 }
             }
             if loading {ProgressView()}
