@@ -44,7 +44,16 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
         return ok({ accessToken: 'test', expiresInSeconds: 900 })
       if (p === '/v1/directions')
         return ok({
-          routes: [{ distanceMeters: 12000, durationSeconds: 1200 }],
+          routes: [
+            { distanceMeters: 12000, durationSeconds: 1200, stepIndexes: [0] },
+          ],
+          steps: [{ stepPathIndex: 0 }],
+          stepPaths: [
+            [
+              { latitude: 39, longitude: -94 },
+              { latitude: 39.1, longitude: -94.1 },
+            ],
+          ],
         })
       if (p === '/v1/customers') return ok({ id: 'cus_1' })
       if (p === '/v1/setup_intents') {
@@ -184,6 +193,11 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
         (await call('join', false, { ...join, epoch: end.epoch })).num,
         2,
       )
+      const disabled = await call('disable', true, { epoch: end.epoch })
+      assert.equal(disabled.disabled, true)
+      const kicked = await call('kick', true, { epoch: end.epoch, num: 2 })
+      assert.equal(kicked.disabled, false)
+      assert.ok((await call('disable', true, { epoch: end.epoch })).error)
     }
     const args = {
       name: 'Test Rider',
@@ -228,7 +242,25 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       tip: 0,
     }
     assert.ok((await call('scheduleRide', false, manual)).error)
-    const saved = await call('scheduleRide', true, manual)
+    assert.ok(
+      (await call('scheduleRide', true, { ...manual, ridePrice: -1 })).error,
+    )
+    const saved = await call('scheduleRide', true, {
+      ...manual,
+      ridePrice: 1250,
+    })
+    assert.equal(saved.trips[0].fare, 1250)
+    const change = { trip: manual.requestId, previous: 1250, cents: 1350 }
+    assert.ok((await call('editPrice', false, change)).error)
+    assert.equal((await call('editPrice', true, change)).trips[0].total, 1350)
+    assert.ok((await call('editPrice', true, change)).error)
+    assert.ok((await call('rideRoute', false, change)).error)
+    assert.deepEqual((await call('rideRoute', true, change)).geometry, [
+      [
+        [39, -94],
+        [39.1, -94.1],
+      ],
+    ])
     assert.equal(saved.trips?.[0]?.status, 'approved', saved.error)
     assert.equal(saved.trips[0].paid, false)
     assert.equal(saved.trips[0].direct, true)
@@ -309,6 +341,10 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
         .entries[0]
       assert.equal(history.method, 'Tap to Pay')
       assert.equal(history.paid, 1400)
+      assert.ok(
+        (await call('editPrice', true, { trip, previous: 1400, cents: 1300 }))
+          .error,
+      )
       assert.ok((await call('status', true, { trip, status: 'riding' })).trips)
       const refund = { trip, cents: 200, base: 0 }
       assert.ok((await call('refund', true, refund)).error)

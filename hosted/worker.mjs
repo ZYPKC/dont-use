@@ -198,6 +198,8 @@ async function serve(req, env) {
       'request',
       'estimate',
       'scheduleRide',
+      'rideRoute',
+      'editPrice',
       'refund',
       'pickupCheckout',
       'closePayment',
@@ -231,6 +233,7 @@ async function serve(req, env) {
       )
       guard(!p?.blocked, 'Disconnected for this ride.')
       if (!p) {
+        if (!s.people.some((person) => !person.blocked)) s.disabled = false
         p = { hash: me, num: ++s.number }
         s.people.push(p)
       }
@@ -282,11 +285,17 @@ async function serve(req, env) {
             number: s.number,
             service: op === 'end' ? s.service : !s.service,
           })
-        else if (op === 'disable') s.disabled = !s.disabled
-        else if (op === 'kick') {
+        else if (op === 'disable') {
+          guard(
+            s.people.some((person) => !person.blocked),
+            'No connected passengers.',
+          )
+          s.disabled = !s.disabled
+        } else if (op === 'kick') {
           const who = s.people.find((x) => x.num === b.num)
           guard(who)
           who.blocked = true
+          if (!s.people.some((person) => !person.blocked)) s.disabled = false
           s.queue = s.queue.filter((x) => x.num !== b.num)
           if (s.now?.num === b.num) next()
         } else throw Error('Unknown action')

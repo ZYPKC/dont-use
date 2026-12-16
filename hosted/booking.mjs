@@ -114,6 +114,15 @@ async function bookings(env, me, driver, b) {
   }
   if (b.op === 'scheduleRide' || b.op === 'estimate' || b.op === 'request') {
     const direct = b.op === 'scheduleRide'
+    guard(
+      b.ridePrice === undefined ||
+        (driver &&
+          direct &&
+          Number.isSafeInteger(b.ridePrice) &&
+          b.ridePrice > 0 &&
+          b.ridePrice <= 1000000),
+      'Invalid ride price.',
+    )
     const walkUp = b.walkUp === true
     if (direct || walkUp) guard(driver && (direct || b.op === 'estimate'))
     if (walkUp)
@@ -300,7 +309,7 @@ async function bookings(env, me, driver, b) {
     if (direct) {
       guard(
         b.total === total && tip === 0 && !extra.length,
-        'Review the updated fare before scheduling.',
+        'Review the updated ride price before scheduling.',
       )
       const phone =
         walkUp && !b.phone?.trim() ? '' : clean(b.phone, 32).replace(/\D/g, '')
@@ -324,9 +333,10 @@ async function bookings(env, me, driver, b) {
         stops,
         minutes,
         miles,
-        fare,
+        fare: b.ridePrice ?? fare,
+        ...(b.ridePrice !== undefined ? { originalPrice: fare } : {}),
         tip: 0,
-        total,
+        total: b.ridePrice ?? total,
         paid: false,
         direct: true,
         messages: [],
@@ -415,6 +425,17 @@ async function bookings(env, me, driver, b) {
     .first()
   guard(row && (driver || me === row.owner))
   const t = JSON.parse(row.body)
+  if (b.op === 'rideRoute') {
+    guard(driver)
+    const points = [t.from, ...t.stops, t.to],
+      geometry = []
+    for (let i = 1; i < points.length; i++) {
+      const leg = await drive(env, points[i - 1], points[i])
+      guard(leg.geometry.length > 1, 'Route unavailable. Try again.')
+      geometry.push(leg.geometry)
+    }
+    return answer({ geometry })
+  }
   let original = row.body
   async function write() {
     const body = JSON.stringify(t)
@@ -449,6 +470,25 @@ async function bookings(env, me, driver, b) {
       .run()
     guard(saved.meta.changes, 'Ride changed. Refresh and try again.')
     original = body
+  }
+  if (b.op === 'editPrice') {
+    guard(
+      driver &&
+        t.direct &&
+        !t.paid &&
+        !t.billing &&
+        !t.paymentURL &&
+        ['approved', 'on the way', 'arrived'].includes(t.status) &&
+        t.fare === b.previous &&
+        Number.isSafeInteger(b.cents) &&
+        b.cents > 0 &&
+        b.cents <= 1000000,
+      'Only unpaid driver rides without an open checkout can be changed. Refresh and check the price.',
+    )
+    t.originalPrice ??= t.fare
+    t.fare = t.total = b.cents
+    await write()
+    return jsonReply(await list())
   }
   if (b.op === 'refund') {
     guard(driver && t.status !== 'refunding', 'Driver access required.')

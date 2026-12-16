@@ -6,7 +6,7 @@ targets:
   ZYPKC:
     type: application
     platform: iOS
-    sources: [NativeDriver.swift, Dispatch.swift, brent.png, Assets.xcassets]
+    sources: [NativeDriver.swift, Dispatch.swift, RideMaps.swift, brent.png, Assets.xcassets]
     info:
       path: Info.plist
       properties:

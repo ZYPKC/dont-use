@@ -21,7 +21,7 @@ function draw() {
   const access = s.driver || (s.joined && !s.disabled),
     t = s.now
   $('controls').innerHTML = s.driver
-    ? `<h2>${s.service ? 'Service active' : 'Off duty'}</h2>${btn(s.service ? 'End service' : 'Start service', 'service')}${s.service ? btn('End ride', 'end') + btn(s.disabled ? 'Enable controls' : 'Disable controls', 'disable') : ''}${btn('Sign out', 'logout')}`
+    ? `<h2>${s.service ? 'Service active' : 'Off duty'}</h2>${s.service ? '' : btn('Start service','service')}${s.service && s.people?.length ? btn('End ride', 'end') + btn(s.disabled ? 'Enable controls' : 'Disable controls', 'disable') : ''}<details><summary>Settings</summary>${s.service ? btn('End service','service') : ''}${btn('Sign out', 'logout')}</details>`
     : s.joined
       ? `<h3>Welcome aboard.</h3><p>${s.disabled ? 'Controls paused by driver.' : 'Choose a song below. Your request plays through Brent’s phone.'}</p>`
       : `<h3>Welcome aboard.</h3><p>${!s.service ? 'Music opens when Brent starts service.' : canJoin ? 'Choose the music for this ride. No account needed.' : 'Scan the headrest code again for your next ride.'}</p>${canJoin ? btn('Join music', 'join') : ''}`

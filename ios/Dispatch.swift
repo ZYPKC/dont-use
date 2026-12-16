@@ -195,6 +195,18 @@ final class DispatchStore: NSObject, ObservableObject {
         }
         return try JSONDecoder().decode(type,from:bytes)
     }
+    private var endingRide=false
+    func endRide(_ id:String?,session:String) async {
+        guard !endingRide,let state=snapshot,state.epoch==session else{return}
+        endingRide=true
+        defer {endingRide=false}
+        if let id {
+            guard trips.contains(where:{$0.id==id && $0.status=="riding"}) else{return}
+            await call("status",["trip":id,"status":"completed"])
+            guard trips.contains(where:{$0.id==id && $0.status=="completed"}) else{return}
+        } else if state.people.isEmpty { return }
+        if state.service {await call("end",["epoch":session])}
+    }
     func call(_ op:String,_ args:[String:Any]=[:]) async {
         if busy && op=="state" {return}
         while busy {do {try await Task.sleep(for:.milliseconds(100))} catch {return}}
@@ -209,7 +221,7 @@ final class DispatchStore: NSObject, ObservableObject {
         req.setValue(key,forHTTPHeaderField:"X-Driver-Key")
         var body=args
         body["op"]=op
-        body["epoch"]=snapshot?.epoch ?? ""
+        body["epoch"]=(args["epoch"] as? String) ?? snapshot?.epoch ?? ""
         do {
             req.httpBody=try JSONSerialization.data(withJSONObject:body)
             let (data,response)=try await URLSession.shared.data(for:req)
@@ -225,7 +237,7 @@ final class DispatchStore: NSObject, ObservableObject {
             if op=="gps" || op=="due" {return}
             if contactRequest {
                 contacts=try JSONDecoder().decode(ContactList.self,from:data).contacts
-            } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout","closePayment","markPaid","refund"].contains(op) {
+            } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout","closePayment","editPrice","markPaid","refund"].contains(op) {
                 trips=try JSONDecoder().decode(TripList.self,from:data).trips.sorted{$0.time<$1.time}
                 if op=="status" || op=="cancel" {locator.stopUpdatingLocation()}
             } else {
