@@ -2,13 +2,21 @@
 
 ## Live service
 
-The public service uses `hosted/` and the SwiftUI app uses `ios/NativeDriver.swift` and `ios/Dispatch.swift`. Riders open https://zypkc.com/scan for music or https://zypkc.com/book for a single ride. Driver access at https://zypkc.com/driver requires the private driver code. The iPhone app plays audio. The browser provides remote controls.
+The public service uses `hosted/` and the SwiftUI app uses `ios/NativeDriver.swift` and `ios/Dispatch.swift`. Riders open https://zypkc.com/scan for music or https://zypkc.com/book for single, return and recurring rides. Driver access at https://zypkc.com/driver requires the private driver code. The iPhone app plays audio. The browser provides remote controls.
 
-**Approval charges real money.** A rider must consent and complete Stripe card setup. Return to the same browser and open My ride requests if the redirect is interrupted. Approving a pending ride charges the fare and tip immediately. If payment is uncertain, check Stripe and the ride status before taking any other payment. Check refund settlement in Stripe. Keep credentials outside Git.
+**Approval charges real money.** A rider must consent and complete Stripe card setup. Return to the same browser and open My ride requests if the redirect is interrupted. Card approval charges the first fare and tip immediately. Later rides in an approved series are due on their Central pickup date. Cash requests need a backup card. Record the cash at arrival before starting. Approving a cash ride leaves the backup card uncharged. If payment is uncertain, check Stripe and the ride status before taking any other payment. Check refund settlement in Stripe. Keep credentials outside Git.
 
-The hosted build uses a staging directory containing the hosted sources, web/brent.png, web/style.css and the Sites project manifest at .openai/hosting.json with D1 bound to DB. Run node build.cjs in staging. Apply drizzle/0001.sql on initial provisioning. Set DRIVER_DIGEST, APPLE_AUTH and STRIPE_SECRET as runtime secrets. Renew the Apple JWT before expiry. Use the manual Ad Hoc GitHub workflow for the registered iPhones.
+The hosted build uses a staging directory containing the hosted sources, web/brent.png, web/style.css and the Sites project manifest at .openai/hosting.json with D1 bound to DB. Run node build.cjs in staging. Apply the numbered drizzle migrations in order on initial provisioning. Set DRIVER_DIGEST, APPLE_AUTH and STRIPE_SECRET as runtime secrets. Renew the Apple JWT before expiry. Use the manual Ad Hoc GitHub workflow for the registered iPhones.
 
-Live bookings are device-specific. Cross-device accounts, automated repeat billing, cash, saved fare overrides, wait-time billing, SMS, background GPS and automatic booked music are outstanding. Policy drafts include planned features. Review them against the live service before publication.
+## Operating build 3
+
+- Open the signed app on a provisioned phone. Enter the private driver code and grant Apple Music and location access. Start service once. End Ride disconnects guests. Complete a scheduled trip from its ride details.
+- Use Schedule → Prepare a route to share a booking link privately. Drivers and riders can type a few address characters and tap an Apple Maps result. Saved Home and Work are available from the rider profile.
+- The rider may create an account using a private sign-in code. Anyone with the code can view that rider's data. Keep it in a password manager. Phone and email are unverified. Messages appear in ride details. Text messages are disabled.
+- The driver can set a standing two-way price in ride details. It applies to future trips using the same rider identity and address strings. A value of zero returns to mileage pricing.
+- The Windows task ZYPKC approved pickup day billing runs ops/midnight.cjs at midnight Central, using the local driver code. Keep this PC signed in, connected, and awake. The signed app also checks for due rides when active. If both are offline, billing can be late. Review the schedule and Stripe records after an outage. Running the script with --check only checks Stripe connectivity.
+- Rider GPS access expires after 60 seconds without an update and is limited to an active pickup or ride. The Apple Maps link opens the latest position. Grant location permission on the phone.
+- Automatic waiting, toll and no-show adjustments, verified contacts, card management and automatic receipts for cash are outstanding. Policy drafts describe planned features. Review the drafts against live behavior before publication.
 
 ## Local preview only
 
