@@ -31,12 +31,12 @@ struct NavigationRide:View {
             .safeAreaInset(edge:.bottom,spacing:0){
                 VStack(alignment:.leading,spacing:12) {
                     HStack {
-                        Text(trip.name).font(.title3.bold()).lineLimit(1)
+                        Text(trip.name).font(.title2.bold()).lineLimit(1)
                         Spacer()
-                        Text(collecting ? "Pickup" : index<trip.stops.count ? "Stop \(index+1)" : "Drop-off")
+                        Text(collecting ? trip.date.formatted(date:.omitted,time:.shortened) : index<trip.stops.count ? "Stop \(index+1)" : "Drop-off")
                             .font(.subheadline.bold()).foregroundStyle(Color.brandGold)
                     }
-                    Text(target).font(.subheadline).lineLimit(2).foregroundStyle(.secondary)
+                    Text(target.replacingOccurrences(of:", United States",with:"")).font(.subheadline).lineLimit(2).foregroundStyle(.secondary)
                     Button {
                         if collecting {Task{await store.call("status",["trip":trip.id,"status":"arrived"])}}
                         else if index<trip.stops.count {savedStop=trip.id+":"+String(index+1)}
@@ -45,9 +45,9 @@ struct NavigationRide:View {
                         Text(collecting ? "Arrived" : index<trip.stops.count ? "Next destination" : "End Ride")
                             .font(.headline).frame(maxWidth:.infinity).padding(.vertical,8)
                     }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum)
-                }.padding(18).background(Color.panel)
+                }.padding(20).background(Color.plum)
             }
-            .navigationTitle(collecting ? "En route" : "In ride")
+            .navigationTitle(collecting ? "En Route" : "In ride")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden,for:.tabBar)
             .confirmationDialog("Complete the ride and disconnect passengers?",isPresented:$ending,titleVisibility:.visible) {
@@ -90,7 +90,7 @@ struct RideMap:View {
                 if navigating {
                     let destinations=line.legs.compactMap{$0.last}
                     if trip.status=="on the way",let start=line.legs.first?.first {
-                        RoadGuidance(target:start,label:"Pickup").id("pickup"+trip.id)
+                        RoadGuidance(target:start,label:"Pickup",overview:line).id("pickup"+trip.id)
                     } else if destinations.indices.contains(stop) {
                         RoadGuidance(target:destinations[stop],label:stop<trip.stops.count ? "Stop \(stop+1)" : "Drop-off")
                             .id(trip.id+String(stop))
@@ -120,6 +120,8 @@ struct RideMap:View {
 struct RoadGuidance:View {
     let target:CLLocationCoordinate2D
     let label:String
+    var overview:RideLine?=nil
+    @State private var nearPickup=false
     @State private var route:MKRoute?
     @State private var notice=""
     @State private var camera:MapCameraPosition = .userLocation(followsHeading:true,fallback:.automatic)
@@ -127,12 +129,18 @@ struct RoadGuidance:View {
     @State private var distance=0.0
     private var turns:[MKRoute.Step] {route?.steps.filter{!$0.instructions.isEmpty && $0.polyline.pointCount>1} ?? []}
     var body:some View {
+        Group {
+        if nearPickup,let overview {
+            RouteDrawing(line:overview)
+        } else {
         Map(position:$camera) {
             UserAnnotation()
             Marker(label,coordinate:target).tint(.red)
             if let route {MapPolyline(route.polyline).stroke(Color.brandGold,lineWidth:6)}
         }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll))
          .mapControls {MapUserLocationButton();MapCompass()}
+        }
+        }
          .safeAreaInset(edge:.top,spacing:0){
             VStack(alignment:.leading,spacing:3){
                 if !notice.isEmpty {Text(notice).font(.callout)}
@@ -176,11 +184,12 @@ struct RoadGuidance:View {
             if let fix=gps.location,fix.horizontalAccuracy>=0,fix.horizontalAccuracy<65,abs(fix.timestamp.timeIntervalSinceNow)<12 {
                 let match=closest(fix)
                 if fix.distance(from:CLLocation(latitude:target.latitude,longitude:target.longitude))<25 {
-                    notice="Near "+label
+                    nearPickup=overview != nil
+                    notice=nearPickup ? "At pickup · Ride overview" : "Near "+label
                 } else if let match,match.offset<55 {
-                    notice="";stepIndex=match.index;distance=match.remaining
+                    nearPickup=false;notice="";stepIndex=match.index;distance=match.remaining
                 } else if Date().timeIntervalSince(lastRequest)>12 {
-                    notice=route==nil ? "Finding route…" : "Updating route…"
+                    nearPickup=false;notice=route==nil ? "Finding route…" : "Updating route…"
                     lastRequest=Date()
                     let request=MKDirections.Request()
                     request.source=MKMapItem(placemark:MKPlacemark(coordinate:fix.coordinate))
@@ -191,7 +200,7 @@ struct RoadGuidance:View {
                         if route==nil {notice="Directions unavailable. Retrying…"}
                     } catch {notice="Directions unavailable. Retrying…"}
                 } else if route != nil {notice="Checking route…"}
-            } else {notice=gps.authorizationStatus == .denied ? "Enable Location in Settings." : "Waiting for GPS…"}
+            } else {nearPickup=false;notice=gps.authorizationStatus == .denied ? "Enable Location in Settings." : "Waiting for GPS…"}
             do {try await Task.sleep(for:.seconds(1))} catch {return}
         }
     }
