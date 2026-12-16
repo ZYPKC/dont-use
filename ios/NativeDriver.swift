@@ -83,6 +83,8 @@ struct RefundPanel: View {
 @main
 struct ZYPKCApp: App {
     @StateObject var store=DispatchStore()
+    @AppStorage("pickupBuffer") private var buffer=5
+    @Environment(\.scenePhase) private var phase
     var body: some Scene {
         WindowGroup {
             Group {
@@ -97,6 +99,17 @@ struct ZYPKCApp: App {
                 } else { SignIn() }
             }.environmentObject(store).preferredColorScheme(.dark).tint(Color.brandGold)
             .task { await store.loop() }
+            .task(id:store.departureKey+String(buffer)){await store.watchDeparture()}
+            .onChange(of:phase){_,scene in if scene == .active {store.presentIfReady()}}
+            .fullScreenCover(item:$store.pickupScreen){item in
+                NavigationStack {TripScreen(id:item.id,closeCover:{store.pickupScreen=nil})}
+                    .environmentObject(store).preferredColorScheme(.dark).tint(Color.brandGold)
+                    .overlay(alignment:.top){
+                        if !store.error.isEmpty {
+                            Button(store.error+" ×"){store.error=""}.padding().background(.red,in:Capsule()).foregroundStyle(.white)
+                        }
+                    }
+            }
             .overlay(alignment:.top) {
                 if !store.error.isEmpty {
                     Button {store.error=""} label:{ Text(store.error+"   ×").font(.callout).padding().background(.red,in:RoundedRectangle(cornerRadius:12)).foregroundStyle(.white) }
@@ -136,7 +149,7 @@ struct CarView: View {
     @State private var expectedSession=""
     private var current:Pickup? {store.trips.first{$0.status=="riding"}}
     private var pickup:Pickup? {store.trips.first{["arrived","on the way"].contains($0.status)}}
-    private var nextRide:Pickup? {store.trips.first{$0.status=="approved" && $0.date > Date()}}
+    private var nextRide:Pickup? {store.upcoming}
     private func hasRider(_ s:Snapshot)->Bool {current != nil || (s.service && !s.people.isEmpty)}
     var body:some View {
         NavigationStack {
@@ -190,6 +203,10 @@ struct CarView: View {
                                     VStack(alignment:.leading,spacing:5){
                                         Text(ride.status=="arrived" ? "At pickup" : "Next pickup").font(.caption.bold()).foregroundStyle(Color.brandGold)
                                         Text(ride.name).font(.headline)
+                                        if ride.status=="approved",store.departureID==ride.id {
+                                            Text(store.departureText).font(.subheadline.bold()).foregroundStyle(Color.brandGold)
+                                            if !store.alertWarning.isEmpty {Text(store.alertWarning).font(.caption)}
+                                        }
                                         Text(ride.date.formatted(date:.abbreviated,time:.shortened)+" · "+ride.payment).font(.subheadline).foregroundStyle(.secondary)
                                     }
                                     Spacer()
@@ -313,68 +330,107 @@ struct MusicDesk:View {
 }
 struct Schedule: View {
     @EnvironmentObject var store:DispatchStore
-    @State private var scope="Upcoming"
-    private var visible:[Pickup] {
-        let closed=["completed","canceled","declined"]
-        switch scope {
-        case "History":return Array(store.trips.filter{closed.contains($0.status)}.reversed())
-        case "Requests":return store.trips.filter{$0.status=="pending"}
-        default:return store.trips.filter{!closed.contains($0.status) && $0.status != "pending"}
-        }
+    @State private var day=Date()
+    private var calendar:Calendar {
+        var cal=Calendar(identifier:.gregorian)
+        cal.timeZone=TimeZone(identifier:"America/Chicago")!
+        return cal
     }
-    @State private var selected:String?
-    private var focusedRide:Pickup? { visible.first{$0.id==selected} ?? visible.first }
-    var body: some View {
+    private var month:Date {calendar.dateInterval(of:.month,for:day)!.start}
+    private var offset:Int {calendar.component(.weekday,from:month)-1}
+    private var days:Int {calendar.range(of:.day,in:.month,for:day)!.count}
+    private var groups:[Date:[Pickup]] {
+        Dictionary(grouping:store.trips){calendar.startOfDay(for:$0.date)}
+    }
+    private var requests:[Pickup] {store.trips.filter{$0.status=="pending"}}
+    private var newTime:Date {
+        if calendar.isDateInToday(day) {return Date().addingTimeInterval(3600)}
+        return calendar.date(bySettingHour:9,minute:0,second:0,of:day) ?? day
+    }
+    private func shift(_ amount:Int) {
+        day=calendar.date(byAdding:.month,value:amount,to:month) ?? day
+    }
+    var body:some View {
         NavigationStack {
-            VStack(spacing:12){
-                Picker("Show",selection:$scope) {
-                    Text("Upcoming").tag("Upcoming")
-                    Text("Requests").tag("Requests")
-                    Text("History").tag("History")
-                }.pickerStyle(.segmented).padding(.horizontal,16)
-                if let ride=focusedRide {
-                    RideMap(trip:ride).id(ride.id).frame(maxWidth:.infinity,maxHeight:.infinity)
-                    VStack(spacing:10) {
-                        HStack {
-                            Text(ride.date.formatted(date:.abbreviated,time:.shortened)).font(.subheadline.bold())
-                            Spacer()
-                            Text(ride.status.capitalized).font(.caption.bold()).foregroundStyle(Color.brandGold)
-                        }
-                        HStack {
-                            Text(ride.name).font(.title2.bold()).lineLimit(1)
-                            Spacer()
-                            Text(ride.amount).font(.title2.bold()).foregroundStyle(Color.brandGold)
-                        }
-                        HStack {
-                            Text(ride.payment).font(.subheadline).foregroundStyle(.secondary)
-                            Spacer()
-                            NavigationLink("Ride details",destination:TripScreen(id:ride.id)).font(.headline)
-                        }
-                    }.padding(16).background(Color.panel,in:RoundedRectangle(cornerRadius:18)).padding(.horizontal,16)
-                    if visible.count>1 {
-                        ScrollView(.horizontal,showsIndicators:false){
-                            HStack {
-                                ForEach(visible){item in
-                                    Button {
-                                        selected=item.id
-                                    } label:{
-                                        VStack(alignment:.leading) {
-                                            Text(item.date.formatted(date:.abbreviated,time:.shortened)).font(.caption)
-                                            Text(item.name).font(.subheadline.bold())
-                                        }.padding(10).background(item.id==ride.id ? Color.brandGold : Color.panel,in:RoundedRectangle(cornerRadius:12))
-                                    }.foregroundStyle(item.id==ride.id ? Color.plum : Color.white)
-                                }
-                            }.padding(.horizontal,16)
+            ScrollView {
+                VStack(alignment:.leading,spacing:14){
+                    HStack {
+                        Text(month,format:.dateTime.month(.wide).year()).font(.title2.bold())
+                        Spacer()
+                        Button {shift(-1)} label:{Image(systemName:"chevron.left").frame(width:44,height:44)}.accessibilityLabel("Previous month")
+                        Button {shift(1)} label:{Image(systemName:"chevron.right").frame(width:44,height:44)}.accessibilityLabel("Next month")
+                    }
+                    grid
+                    if let pending=requests.first {
+                        Button {day=pending.date} label:{
+                            Label("Pending requests · "+String(requests.count),systemImage:"bell.fill").font(.subheadline.bold())
                         }
                     }
-                } else {
-                    ContentUnavailableView(scope=="Upcoming" ? "No upcoming rides" : scope=="Requests" ? "No pending requests" : "No past rides",systemImage:"calendar")
+                    HStack {
+                        Text(day,format:.dateTime.weekday(.wide).month(.abbreviated).day()).font(.headline)
+                        Spacer()
+                        Text("Central").font(.caption).foregroundStyle(.secondary)
+                    }
+                    let rides=groups[calendar.startOfDay(for:day)] ?? []
+                    if rides.isEmpty {Text("No rides scheduled").foregroundStyle(.secondary)}
+                    ForEach(rides){ride in
+                        NavigationLink(destination:TripScreen(id:ride.id)){
+                            HStack(spacing:12){
+                                Text(ride.date,style:.time).font(.subheadline.bold()).monospacedDigit().foregroundStyle(Color.brandGold)
+                                VStack(alignment:.leading,spacing:3){
+                                    Text(ride.name).font(.headline).lineLimit(1)
+                                    Text(ride.status.capitalized+" · "+ride.amount).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+                            }.padding(14).background(Color.panel,in:RoundedRectangle(cornerRadius:16))
+                        }.buttonStyle(.plain)
+                    }
+                }.padding(.horizontal,16)
+            }.driverSurface().navigationTitle("Schedule").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.topBarLeading){Button("Today"){day=Date()}}
+                ToolbarItem(placement:.topBarTrailing){
+                    NavigationLink {RouteBuilder(initialTime:newTime)} label:{Image(systemName:"plus")}
+                        .accessibilityLabel("Schedule a ride")
+                        .disabled(calendar.startOfDay(for:day)<calendar.startOfDay(for:Date()))
                 }
-            }.padding(.vertical,8).driverSurface().navigationTitle("Schedule").navigationBarTitleDisplayMode(.inline)
-             .onChange(of:scope){_,_ in selected=nil}
-             .toolbar{ToolbarItem(placement:.topBarTrailing){NavigationLink(destination:RouteBuilder()){Image(systemName:"plus")}.accessibilityLabel("Schedule a ride")}}
-             .task{await store.call("trips")}
-        }
+            }
+            .refreshable{await store.call("trips")}
+            .task{await store.call("trips")}
+        }.environment(\.timeZone,calendar.timeZone)
+    }
+    private var grid:some View {
+        let lookup=groups
+        return LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:0),count:7),spacing:3){
+            ForEach(["Sun","Mon","Tue","Wed","Thu","Fri","Sat"],id:\.self){title in
+                Text(title).font(.caption.bold()).foregroundStyle(.secondary)
+            }
+            ForEach(0..<(offset+days),id:\.self){cell in
+                if cell<offset {Color.clear.frame(height:44)}
+                else if let date=calendar.date(byAdding:.day,value:cell-offset,to:month) {
+                    dayButton(date,rides:lookup[date] ?? [])
+                }
+            }
+        }.padding(.vertical,12).background(Color.panel,in:RoundedRectangle(cornerRadius:20))
+    }
+    private func dayButton(_ date:Date,rides:[Pickup])->some View {
+        let selected=calendar.isDate(date,inSameDayAs:day)
+        let color=selected ? Color.plum : Color.brandGold
+        return Button {day=date} label:{
+            VStack(spacing:4){
+                Text(String(calendar.component(.day,from:date))).font(.body.weight(.medium))
+                HStack(spacing:3){
+                    ForEach(0..<min(rides.count,3),id:\.self){i in
+                        Circle().fill(rides[i].status=="pending" ? Color.orange : color).frame(width:5,height:5)
+                    }
+                }.frame(height:5)
+            }.frame(maxWidth:.infinity,minHeight:44)
+             .foregroundStyle(selected ? Color.plum : Color.white)
+             .background(Circle().fill(selected ? Color.brandGold : Color.clear))
+             .overlay(Circle().stroke(calendar.isDateInToday(date) ? Color.brandGold : Color.clear))
+             .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(Text(date,style:.date)).accessibilityValue("\(rides.count) rides")
     }
 }
 struct AlbumArt: View {
@@ -652,6 +708,8 @@ struct ReceivedPayment:View {
 }
 struct TripScreen: View {
     let id:String
+    var closeCover:(()->Void)?=nil
+    private func closeRide(){if let closeCover {closeCover()} else {dismiss()}}
     @EnvironmentObject var store:DispatchStore
     @State var text=""
     @State var confirm=false
@@ -660,11 +718,31 @@ struct TripScreen: View {
     @State private var editingRidePrice=false
     @State private var editedPrice=""
     @State var cancelRide=false
-    private var active:Pickup? {store.trips.first{$0.id==id && ["on the way","riding"].contains($0.status)}}
+    @Environment(\.dismiss) private var dismiss
+    @State private var detailsOpen=false
+    private var active:Pickup? {store.trips.first{$0.id==id && ["approved","on the way","arrived","riding"].contains($0.status)}}
     var body:some View {
-        if let trip=active {
-            NavigationRide(trip:trip)
-        } else {details}
+        Group {
+            if let trip=active {
+                NavigationRide(trip:trip,detailsOpen:$detailsOpen,back:{closeRide()})
+            } else {details}
+        }
+        .onAppear{store.visiblePickup=id}
+        .onDisappear{if store.visiblePickup==id {store.visiblePickup=nil}}
+        .sheet(isPresented:$detailsOpen){
+            NavigationStack {
+                details.toolbar {
+                    ToolbarItem(placement:.confirmationAction){Button("Done"){detailsOpen=false}}
+                }
+            }.presentationDetents([.medium,.large])
+        }
+        .onChange(of:active?.paid){_,paid in if paid==true {detailsOpen=false}}
+        .onChange(of:active?.status){previous,status in
+            if previous != nil && status == nil {
+                detailsOpen=false
+                closeRide()
+            }
+        }
     }
     private var details:some View {
         List {
@@ -711,7 +789,6 @@ struct TripScreen: View {
                         Button(t.approval){confirm=true}
                         Button("Decline",role:.destructive){change("declined")}
                     }
-                    if t.status=="approved" { Button("En Route"){change("on the way")}.disabled(!t.paid && t.cash != true && t.direct != true) }
                     if t.status=="charging" {Button("Check payment"){change("approved")}}
                     if t.status=="payment required" {Text("Payment failed. Ask for a new booking before departure.")}
                     if t.status=="arrived" && t.cash == true && t.direct != true && !t.paid {
@@ -720,8 +797,6 @@ struct TripScreen: View {
                                 Button("Confirm cash received"){Task{await store.call("cash",["trip":id])}}
                             }
                     }
-                    if t.status=="on the way" {Button("Arrived"){change("arrived")}}
-                    if t.status=="arrived" {Button("Start Ride"){change("riding")}.disabled(!t.paid)}
                 }.confirmationDialog(t.approval+"?",isPresented:$confirm,titleVisibility:.visible){
                     Button(t.approval){change("approved")}
                 }
@@ -759,6 +834,7 @@ struct TripScreen: View {
 }
 struct Options: View {
     @EnvironmentObject var store:DispatchStore
+    @AppStorage("pickupBuffer") private var buffer=5
     @State private var endingService=false
     var body: some View {
         NavigationStack {
@@ -770,6 +846,10 @@ struct Options: View {
                                 Button("End Service",role:.destructive){Task{await store.call("service")}}
                             }
                     }
+                }
+                Section("Pickup alerts"){
+                    Stepper("Arrive \(buffer) min early",value:$buffer,in:0...30)
+                    if !store.alertWarning.isEmpty {Text(store.alertWarning)}
                 }
                 Section("Passenger QR code"){
                     let filter=CIFilter.qrCodeGenerator()
@@ -863,7 +943,8 @@ struct RouteBuilder: View {
     @State private var collecting=false
     @State private var created=false
     @State private var locating=false
-    init(contact:DriverContact=DriverContact(),walkUp:Bool=false){
+    init(contact:DriverContact=DriverContact(),walkUp:Bool=false,initialTime:Date=Date().addingTimeInterval(3600)){
+        _time=State(initialValue:initialTime)
         self.walkUp=walkUp
         _customer=State(initialValue:contact)
         _pickup=State(initialValue:contact.address)

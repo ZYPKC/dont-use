@@ -6,7 +6,7 @@ targets:
   ZYPKC:
     type: application
     platform: iOS
-    sources: [NativeDriver.swift, Dispatch.swift, RideMaps.swift, brent.png, Assets.xcassets]
+    sources: [NativeDriver.swift, Dispatch.swift, Departure.swift, RideMaps.swift, brent.png, Assets.xcassets]
     info:
       path: Info.plist
       properties:
@@ -15,7 +15,7 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
         NSAppleMusicUsageDescription: Play rider song requests through the driver's Apple Music subscription.
-        NSLocationWhenInUseUsageDescription: Share the driver's location with the assigned rider during pickup and travel.
+        NSLocationWhenInUseUsageDescription: Calculate when to leave for pickup and provide navigation. Location is shared with the assigned rider during pickup and travel.
         NSLocalNetworkUsageDescription: Connect to the driver's test server on private Wi-Fi.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

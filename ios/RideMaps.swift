@@ -14,50 +14,115 @@ struct RideLine:Decodable {
     }
 }
 
+struct PickupCountdown:View {
+    let arrival:Double
+    let pickup:Double
+    var body:some View {
+        TimelineView(.periodic(from:.now,by:1)){context in
+            let elapsed=context.date.timeIntervalSince1970-max(pickup,arrival)/1000
+            let seconds=Int(ceil(max(0,elapsed<0 ? -elapsed : elapsed<300 ? 300-elapsed : 900-elapsed)))
+            let title=elapsed<0 ? "Pickup in" : elapsed<300 ? "Free wait" : "Wait left"
+            Label(elapsed>=900 ? "Wait limit reached" : title+"  "+String(format:"%02d:%02d",seconds/60,seconds%60),systemImage:"timer")
+                .font(.headline.monospacedDigit())
+                .foregroundStyle(elapsed>=300 ? Color.brandGold : Color.white)
+                .padding(.horizontal,16).padding(.vertical,10)
+                .background(Color.plum.opacity(0.96),in:Capsule())
+        }
+    }
+}
+
 struct NavigationRide:View {
     @EnvironmentObject var store:DispatchStore
     let trip:Pickup
+    @Binding var detailsOpen:Bool
+    let back:()->Void
     @AppStorage("activeRideStop") private var savedStop=""
     @State private var ending=false
-    private var collecting:Bool {trip.status=="on the way"}
+    @State private var working=false
+    @State private var session=""
+    private var riding:Bool {trip.status=="riding"}
     private var index:Int {
-        guard !collecting,savedStop.hasPrefix(trip.id+":") else{return 0}
+        guard riding,savedStop.hasPrefix(trip.id+":") else{return 0}
         return max(0,min(trip.stops.count,Int(savedStop.dropFirst(trip.id.count+1)) ?? 0))
     }
-    private var target:String {collecting ? trip.from : (trip.stops+[trip.to])[index]}
     var body:some View {
-        RideMap(trip:trip,navigating:true,stop:index)
+        RideMap(trip:trip,navigating:trip.status=="on the way" || riding,stop:index)
             .frame(maxWidth:.infinity,maxHeight:.infinity)
-            .safeAreaInset(edge:.bottom,spacing:0){
-                VStack(alignment:.leading,spacing:12) {
-                    HStack {
-                        Text(trip.name).font(.title2.bold()).lineLimit(1)
-                        Spacer()
-                        Text(collecting ? trip.date.formatted(date:.omitted,time:.shortened) : index<trip.stops.count ? "Stop \(index+1)" : "Drop-off")
-                            .font(.subheadline.bold()).foregroundStyle(Color.brandGold)
-                    }
-                    Text(target.replacingOccurrences(of:", United States",with:"")).font(.subheadline).lineLimit(2).foregroundStyle(.secondary)
-                    Button {
-                        if collecting {Task{await store.call("status",["trip":trip.id,"status":"arrived"])}}
-                        else if index<trip.stops.count {savedStop=trip.id+":"+String(index+1)}
-                        else {ending=true}
-                    } label:{
-                        Text(collecting ? "Arrived" : index<trip.stops.count ? "Next destination" : "End Ride")
-                            .font(.headline).frame(maxWidth:.infinity).padding(.vertical,8)
-                    }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum)
-                }.padding(20).background(Color.plum)
+            .overlay(alignment:.top){
+                HStack {
+                    Button {back()} label:{Image(systemName:"chevron.left").frame(width:44,height:44)}
+                        .background(Color.plum.opacity(0.94),in:Circle()).accessibilityLabel("Back")
+                    Spacer()
+                    Button {detailsOpen=true} label:{
+                        HStack {
+                            Text(trip.name).font(.subheadline.bold()).lineLimit(1)
+                            Image(systemName:"ellipsis.circle")
+                        }.padding(.horizontal,14).frame(height:44)
+                    }.background(Color.plum.opacity(0.94),in:Capsule()).accessibilityHint("Ride details")
+                }.foregroundStyle(.white).padding(.horizontal,12).padding(.top,4)
             }
-            .navigationTitle(collecting ? "En Route" : "In ride")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden,for:.tabBar)
+            .safeAreaInset(edge:.bottom,spacing:0){controls}
+            .toolbar(.hidden,for:.navigationBar,.tabBar)
             .confirmationDialog("Complete the ride and disconnect passengers?",isPresented:$ending,titleVisibility:.visible) {
                 Button("End Ride",role:.destructive){
-                    guard let session=store.snapshot?.epoch else{return}
-                    Task {await store.endRide(trip.id,session:session)}
+                    working=true
+                    Task {await store.endRide(trip.id,session:session);working=false}
                 }
             }
     }
+    private var controls:some View {
+        VStack(spacing:8){
+            if trip.status=="approved",store.departureID==trip.id,!store.departureText.isEmpty {
+                Text((store.departureDate ?? .distantFuture)<=Date() ? "Leave now · Pickup "+trip.date.formatted(date:.omitted,time:.shortened) : store.departureText)
+                    .font(.subheadline.bold()).padding(12).background(Color.plum,in:Capsule())
+            }
+            if trip.status=="arrived",let arrival=trip.arrival {
+                PickupCountdown(arrival:arrival,pickup:trip.time)
+            }
+            if !trip.paid && (trip.status=="arrived" || (trip.direct != true && trip.cash != true)) {
+                Button(trip.payment+" · "+trip.amount){detailsOpen=true}
+                    .font(.subheadline.bold()).padding(.horizontal,14).frame(minHeight:44)
+                    .background(Color.plum,in:Capsule()).foregroundStyle(Color.brandGold)
+            }
+            if riding && index<trip.stops.count {
+                Button("Leave stop \(index+1) · Next destination"){savedStop=trip.id+":"+String(index+1)}
+                    .font(.subheadline.bold()).padding(.horizontal,14).frame(minHeight:44)
+                    .background(Color.plum,in:Capsule()).foregroundStyle(Color.brandGold)
+            }
+            HStack(spacing:3){
+                action("Go Enroute","location.fill","approved","on the way",trip.paid || trip.cash==true || trip.direct==true)
+                action("Arrived","mappin.circle.fill","on the way","arrived")
+                action("Start Ride","car.fill","arrived","riding",trip.paid)
+                if riding {action("End Ride","flag.checkered","riding","completed")}
+            }.padding(5).background(Color.plum.opacity(0.96),in:RoundedRectangle(cornerRadius:21))
+                .shadow(color:.black.opacity(0.25),radius:9,y:3)
+        }.padding(.horizontal,10).padding(.bottom,6)
+    }
+    private func action(_ title:String,_ icon:String,_ stage:String,_ next:String,_ allowed:Bool=true)->some View {
+        let enabled=trip.status==stage && allowed && !working
+        return Button {
+            if next=="completed" {
+                guard let epoch=store.snapshot?.epoch else {store.error="Reconnect to end the ride.";return}
+                session=epoch
+                ending=true
+            } else {
+                working=true
+                Task {
+                    await store.call("status",["trip":trip.id,"status":next])
+                    working=false
+                }
+            }
+        } label:{
+            VStack(spacing:4){
+                Image(systemName:icon).font(.system(size:17,weight:.semibold))
+                Text(title).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.75)
+            }.frame(maxWidth:.infinity,minHeight:52)
+                .foregroundStyle(enabled ? Color.plum : Color.white.opacity(0.68))
+                .background(enabled ? Color.brandGold : Color.clear,in:RoundedRectangle(cornerRadius:16))
+        }.buttonStyle(.plain).disabled(!enabled)
+    }
 }
+
 struct RouteDrawing:View {
     let line:RideLine
     var body:some View {
@@ -72,7 +137,7 @@ struct RouteDrawing:View {
             }
             if let b=points.last {Marker("Drop-off",systemImage:"flag.checkered",coordinate:b).tint(.red)}
         }.mapStyle(.standard(elevation:.flat,pointsOfInterest:.excludingAll))
-         .mapControls {MapCompass()}
+         .mapControls {}
     }
 }
 struct RideMap:View {
@@ -138,17 +203,18 @@ struct RoadGuidance:View {
             Marker(label,coordinate:target).tint(.red)
             if let route {MapPolyline(route.polyline).stroke(Color.brandGold,lineWidth:6)}
         }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll))
-         .mapControls {MapUserLocationButton();MapCompass()}
+         .mapControls {MapUserLocationButton();MapCompass()}.safeAreaPadding(.top,110)
         }
         }
-         .safeAreaInset(edge:.top,spacing:0){
+         .overlay(alignment:.top){
             VStack(alignment:.leading,spacing:3){
                 if !notice.isEmpty {Text(notice).font(.callout)}
                 else if turns.indices.contains(stepIndex) {
                     Text(label+" · "+MKDistanceFormatter().string(fromDistance:distance)).font(.caption.bold()).foregroundStyle(Color.brandGold)
                     Text(turns[stepIndex].instructions).font(.headline)
                 } else {Text(label).font(.headline)}
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(14).background(Color.plum)
+            }.padding(12).background(Color.plum.opacity(0.95),in:RoundedRectangle(cornerRadius:16))
+             .padding(.horizontal,16).padding(.top,58)
          }
          .task { await follow() }
     }

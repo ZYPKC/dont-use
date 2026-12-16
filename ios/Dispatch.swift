@@ -4,6 +4,7 @@ import MediaPlayer
 import MusicKit
 import Security
 import CoreLocation
+import UserNotifications
 
 struct Track: Decodable {
     let id: String
@@ -38,6 +39,7 @@ struct Pickup: Decodable, Identifiable {
     var payment: String { refunded != nil ? (refundable == 0 ? "Full refund" : "Partial refund") : externalPaid == true ? "Paid · "+(paymentLabel ?? "External") : direct == true && !paid ? "Collect at pickup" : cash == true ? (paid ? "Cash received":"Cash due") : paid ? "Paid" : deferred == true ? "Due on pickup day":"Unpaid"}
     var approval: String {cash == true ? "Approve for cash" : series != nil ? "Approve series · first charge "+amount : "Approve and charge "+amount}
     let time: Double
+    let arrival: Double?
     let stops: [String]
     let messages: [PassengerMessage]
     var date: Date { Date(timeIntervalSince1970: time / 1000) }
@@ -84,6 +86,15 @@ struct DriverContact: Decodable, Identifiable {
 struct ContactList: Decodable {let contacts:[DriverContact]}
 @MainActor
 final class DispatchStore: NSObject, ObservableObject {
+    @Published var pickupScreen:PickupPresentation?
+    @Published var departureDate:Date?
+    @Published var departureText=""
+    @Published var alertWarning=""
+    @Published var tripsLoaded=false
+    var shownPickup=""
+    var tappedPickup:String?
+    var visiblePickup:String?
+    var departureID:String?
     @Published var contacts:[DriverContact]=[]
     @Published var contactError=""
     @Published var snapshot: Snapshot?
@@ -148,6 +159,7 @@ final class DispatchStore: NSObject, ObservableObject {
     private let guest=MPMusicPlayerController.applicationMusicPlayer
     override init() {
         super.init()
+        UNUserNotificationCenter.current().delegate=self
         guest.beginGeneratingPlaybackNotifications()
         NotificationCenter.default.addObserver(self,selector:#selector(changed),name:.MPMusicPlayerControllerNowPlayingItemDidChange,object:guest)
         NotificationCenter.default.addObserver(self,selector:#selector(changed),name:.MPMusicPlayerControllerPlaybackStateDidChange,object:guest)
@@ -164,13 +176,17 @@ final class DispatchStore: NSObject, ObservableObject {
         if connected { Vault.save(key);await authorize() }
     }
     func signOut() {
+        clearPickupAlert();pendingEnd=nil;tripsLoaded=false;pickupScreen=nil;tappedPickup=nil;shownPickup=""
         locator.stopUpdatingLocation();Vault.save("");key="";connected=false;contacts=[];trips=[];songs=[];snapshot=nil;reset()
     }
     func loop() async {
         if !key.isEmpty { await connect(key) }
         while !Task.isCancelled {
             if connected && !busy {
-                if pendingFinish != nil {await finishTrack()}
+                if let session=pendingEnd,!endingRide {
+                    await call("state")
+                    if snapshot?.epoch==session {await call("end",["epoch":session])}
+                } else if pendingFinish != nil {await finishTrack()}
                 else {await call("state")}
                 if tick % 30 == 0 {await call("due")}
                 if tick % 4 == 0 {await call("trips");await shareLocation()}
@@ -195,6 +211,7 @@ final class DispatchStore: NSObject, ObservableObject {
         }
         return try JSONDecoder().decode(type,from:bytes)
     }
+    private var pendingEnd:String?
     private var endingRide=false
     func endRide(_ id:String?,session:String) async {
         guard !endingRide,let state=snapshot,state.epoch==session else{return}
@@ -205,7 +222,10 @@ final class DispatchStore: NSObject, ObservableObject {
             await call("status",["trip":id,"status":"completed"])
             guard trips.contains(where:{$0.id==id && $0.status=="completed"}) else{return}
         } else if state.people.isEmpty { return }
-        if state.service {await call("end",["epoch":session])}
+        if state.service {
+            pendingEnd=session
+            await call("end",["epoch":session])
+        }
     }
     func call(_ op:String,_ args:[String:Any]=[:]) async {
         if busy && op=="state" {return}
@@ -239,6 +259,7 @@ final class DispatchStore: NSObject, ObservableObject {
                 contacts=try JSONDecoder().decode(ContactList.self,from:data).contacts
             } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout","closePayment","editPrice","markPaid","refund"].contains(op) {
                 trips=try JSONDecoder().decode(TripList.self,from:data).trips.sorted{$0.time<$1.time}
+                tripsLoaded=true
                 if op=="status" || op=="cancel" {locator.stopUpdatingLocation()}
             } else {
                 let state=try JSONDecoder().decode(Snapshot.self,from:data)
@@ -259,6 +280,10 @@ final class DispatchStore: NSObject, ObservableObject {
         wasPlaying=false
     }
     private func sync(_ s:Snapshot) {
+        if let session=pendingEnd {
+            if s.epoch==session {reset();return}
+            pendingEnd=nil
+        }
         if s.epoch != epoch {if !epoch.isEmpty {reset()};epoch=s.epoch}
         UIApplication.shared.isIdleTimerDisabled=s.service
         guard let track=s.now,let q=track.qid else {
