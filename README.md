@@ -8,7 +8,7 @@ The public service uses `hosted/` and the SwiftUI app uses `ios/NativeDriver.swi
 
 The hosted build uses a staging directory containing the hosted sources, web/brent.png, web/style.css and the Sites project manifest at .openai/hosting.json with D1 bound to DB. Run node build.cjs in staging. Apply the numbered drizzle migrations in order on initial provisioning. Set DRIVER_DIGEST, APPLE_AUTH and STRIPE_SECRET as runtime secrets. Renew the Apple JWT before expiry. Use the manual Ad Hoc GitHub workflow for the registered iPhones.
 
-## Operating build 3
+## Operating version 4.0, build 1
 
 - Open the signed app on a provisioned phone. Enter the private driver code and grant Apple Music and location access. Start service once. End Ride disconnects guests. Complete a scheduled trip from its ride details.
 - Use Schedule → Prepare a route to share a booking link privately. Drivers and riders can type a few address characters and tap an Apple Maps result. Saved Home and Work are available from the rider profile.

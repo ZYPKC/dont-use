@@ -48,3 +48,7 @@ xcodebuild -exportArchive -archivePath build/ZYPKC.xcarchive -exportPath build/A
 unzip -q build/AdHoc/*.ipa -d "$work"
 codesign --verify --deep --strict "$work"/Payload/*.app
 cmp "$profile" "$work"/Payload/*.app/embedded.mobileprovision
+for plist in "$work"/Payload/*.app/Info.plist; do
+  [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "4.0" ]]
+  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "1" ]]
+done

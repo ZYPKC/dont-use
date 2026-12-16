@@ -11,6 +11,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: ZYPKC Driver
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
         NSAppleMusicUsageDescription: Play rider song requests through the driver's Apple Music subscription.
         NSLocationWhenInUseUsageDescription: Share the driver's location with the assigned rider during pickup and travel.
@@ -22,8 +24,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.zypkcr-d.driver
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "0.3.0"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "4.0"
+        CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1"
         DEVELOPMENT_TEAM: "7GV3WPH5JN"
         CODE_SIGN_STYLE: Automatic
