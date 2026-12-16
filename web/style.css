@@ -369,18 +369,377 @@ dialog form {
     margin: 4px 0;
   }
 }
-.addressChoices {display:grid;gap:1px;border:1px solid #655660;border-radius:12px;overflow:hidden;margin:4px 0 12px;background:#413844}
-.addressChoices[hidden]{display:none!important}
-.addressChoices button {border-radius:0;background:#241e2b;color:#fff;border:0;min-height:48px;text-align:left;padding:12px 14px;font-size:15px;font-weight:500;line-height:1.35;white-space:normal;margin:0}
-.addressChoices button:hover,.addressChoices button[aria-selected=true]{background:#f2d478;color:#19141d}
-input.address{font-size:16px}
-#quote{white-space:pre-line}
-#settings {max-width:min(94vw,540px);max-height:90dvh;overflow:auto;background:#1e1925;color:#fff;border-radius:20px;padding:20px}
-#settings form,#settings section:not([hidden]){display:grid;gap:14px}
-#settings summary{padding:12px 0;color:#f2d478}
-#settings input,#book input{min-width:0;max-width:100%}
-#settings button,#book button{height:auto}
-#settings [hidden],#book [hidden]{display:none!important}
+#fareMap {
+  height: clamp(200px, 33vh, 310px);
+  width: 100%;
+  overflow: hidden;
+  background: #2d2537;
+  border-radius: 16px;
+}
+#routePanel {
+  margin-top: 10px;
+  scroll-margin: 12px;
+}
+.grandTotal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  font-size: 21px;
+  margin: 14px 0 6px;
+}
+#price {
+  font-weight: 800;
+  font-size: 30px;
+  letter-spacing: -1px;
+  color: #f7d36c;
+}
+#book .cardInput,
+#book #billingZip {
+  width: 100%;
+  background: #2c2437;
+  border-radius: 12px;
+  border: 1px solid #564863;
+  padding: 15px;
+  color: white;
+  font-size: 16px;
+  margin: 5px 0 10px;
+}
+#book .cardInput.StripeElement--focus {
+  border-color: #f7d36c;
+}
+#book .pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+#book .pair label {
+  min-width: 0;
+}
+#book .authorize {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+#book .authorize input {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: #f1d478;
+}
+#book details {
+  color: #dbcde4;
+  font-size: 14px;
+  margin: 8px 0 16px;
+}
+#book summary {
+  cursor: pointer;
+}
+#quote:empty,
+#checkoutError:empty {
+  display: none;
+}
+#checkoutError {
+  color: #ffb8ab;
+}
+#book #submit {
+  margin-top: 14px;
+  font-size: 17px;
+  padding: 16px;
+}
+#book {
+  width: min(94vw, 510px);
+  padding: 22px;
+  border-radius: 22px;
+}
+#book form {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#quote:not(:empty),
+#timeHelp:not([hidden]) {
+  padding: 16px;
+  border-radius: 15px;
+  background: #302439;
+  border: 1px solid #725d63;
+  font-size: 16px;
+  line-height: 1.55;
+}
+#timeWarning {
+  margin: 0 0 12px;
+  color: #ffe29b;
+  font-weight: 650;
+}
+#timeHelp button {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+}
+#booking #submit,
+#checkoutLink {
+  width: 100%;
+  text-align: center;
+}
+
+.listening main {
+  display: flex;
+  flex-direction: column;
+  max-width: 760px;
+}
+.listening .welcome {
+  order: 5;
+  margin: 32px 0;
+}
+.listening #trips {
+  order: 6;
+}
+.listening .portrait {
+  display: none;
+}
+.listening .welcome {
+  display: block;
+}
+.listening .welcomeActions {
+  padding: 18px;
+}
+.listening #controls:has(h3):not(:has(button)) {
+  display: none;
+}
+.musicHeading,
+.songRow,
+.album,
+.transport,
+.modes {
+  display: flex;
+  align-items: center;
+}
+.musicHeading {
+  justify-content: space-between;
+  margin: 0 0 16px;
+}
+.musicHeading h2 {
+  letter-spacing: -1px;
+  font-size: 26px;
+  margin: 0;
+}
+.musicHeading small,
+.album small {
+  font-weight: 750;
+  font-size: 11px;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+}
+.musicSearch:not([hidden]) {
+  display: block;
+  margin: 20px 0 4px;
+}
+.modes {
+  gap: 4px;
+  padding: 4px;
+  background: #2d2537;
+  border-radius: 15px;
+  margin-bottom: 12px;
+}
+.modes button {
+  flex: 1;
+  background: transparent;
+  color: #ddd3e8;
+  font-size: 15px;
+  margin: 0;
+  padding: 9px 3px;
+}
+.modes button[aria-pressed='true'] {
+  background: #f4d47b;
+  color: #1b1424;
+}
+#term,
+#songQuery {
+  font-size: 17px;
+  width: 100%;
+  background: #251f30;
+  border: 1px solid #50415c;
+  color: white;
+  padding: 15px;
+  margin: 0;
+}
+#term::placeholder,
+#songQuery::placeholder {
+  color: #baaecb;
+}
+#results,
+#queue,
+#songResults {
+  min-width: 0;
+}
+.songRow {
+  width: 100%;
+  gap: 12px;
+  border-bottom: 1px solid #362d40;
+  padding: 12px 0;
+}
+.songRow.artist {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  border-radius: 0;
+  color: white;
+  background: transparent;
+  text-align: left;
+}
+.sleeve {
+  display: block;
+  height: 54px;
+  width: 54px;
+  flex: none;
+  object-fit: cover;
+  border-radius: 10px;
+}
+.sleeve.round {
+  border-radius: 50%;
+}
+.sleeve.blank {
+  background: linear-gradient(140deg, #9c5375, #533471);
+  color: #ffdb84;
+  display: grid;
+  place-items: center;
+  font-size: 28px;
+}
+.songRow .info,
+.album .info {
+  background: transparent;
+  color: white;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+}
+.info strong,
+.info span {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.info span {
+  font-size: 14px;
+  color: #c8bbd2;
+  font-weight: 450;
+  margin-top: 2px;
+}
+.songRow button,
+.transport button {
+  padding: 9px 13px;
+  font-size: 14px;
+  min-height: 40px;
+  border-radius: 20px;
+  margin: 0;
+}
+.songRow button {
+  background: #382b40;
+  color: #ffdc85;
+}
+.album {
+  background: linear-gradient(125deg, #5b364f, #312440 58%, #231e30);
+  border: 1px solid #61475d;
+  padding: 18px;
+  border-radius: 22px;
+  gap: 18px;
+}
+.album .sleeve {
+  width: 35%;
+  height: auto;
+  aspect-ratio: 1;
+  box-shadow: 0 8px 22px #100a1b70;
+}
+.album h2 {
+  font-size: 20px;
+  line-height: 1.15;
+  margin: 5px 0;
+  overflow-wrap: anywhere;
+}
+.transport {
+  gap: 8px;
+  margin-top: 13px;
+}
+.transport button + button {
+  background: #ffffff20;
+  color: white;
+}
+
+.addressChoices {
+  display: grid;
+  gap: 1px;
+  border: 1px solid #655660;
+  border-radius: 12px;
+  overflow: hidden;
+  margin: 4px 0 12px;
+  background: #413844;
+}
+.addressChoices[hidden] {
+  display: none !important;
+}
+.addressChoices button {
+  border-radius: 0;
+  background: #241e2b;
+  color: #fff;
+  border: 0;
+  min-height: 48px;
+  text-align: left;
+  padding: 12px 14px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: normal;
+  margin: 0;
+}
+.addressChoices button:hover,
+.addressChoices button[aria-selected='true'] {
+  background: #f2d478;
+  color: #19141d;
+}
+input.address {
+  font-size: 16px;
+}
+#quote {
+  white-space: pre-line;
+}
+#settings {
+  max-width: min(94vw, 540px);
+  max-height: 90dvh;
+  overflow: auto;
+  background: #1e1925;
+  color: #fff;
+  border-radius: 20px;
+  padding: 20px;
+}
+#settings form,
+#settings section:not([hidden]) {
+  display: grid;
+  gap: 14px;
+}
+#settings summary {
+  padding: 12px 0;
+  color: #f2d478;
+}
+#settings input,
+#book input {
+  min-width: 0;
+  max-width: 100%;
+}
+#settings button,
+#book button {
+  height: auto;
+}
+#settings [hidden],
+#book [hidden] {
+  display: none !important;
+}
 body {
   background: #14101a;
   color: #faf6ff;

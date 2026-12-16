@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/ride.js"></script>
     <script defer src="/book.js"></script>
+    <script defer src="/checkout.js"></script>
     <script defer src="/address.js"></script>
     <script defer src="/account.js"></script>
   </head>
@@ -43,14 +44,20 @@
       </div>
       <p id="error" role="alert"></p>
       <div id="player"></div>
-      <form id="search" hidden>
-        <label
-          >Song, artist or playlist<input
-            id="term"
-            required
-            maxlength="90"
-            type="search" /></label
-        ><button>Search Apple Music</button>
+      <form id="search" hidden class="musicSearch">
+        <div class="musicHeading">
+          <h2>Find music</h2>
+          <small>Apple Music</small>
+        </div>
+        <div id="modes" class="modes" aria-label="Search by"></div>
+        <input
+          id="term"
+          aria-label="Search Apple Music"
+          placeholder="Search songs"
+          autocomplete="off"
+          maxlength="90"
+          type="search"
+        />
       </form>
       <div id="results"></div>
       <div id="queue"></div>
@@ -85,7 +92,13 @@
           ><label>Work<input class="address" name="work" /></label>
           <h3>My music</h3>
           <p>These songs start when Brent starts your ride.</p>
-          <label>Song, artist or playlist<input id="songQuery" /></label>
+          <div class="modes" id="accountModes" aria-label="Search by"></div>
+          <input
+            type="search"
+            id="songQuery"
+            aria-label="Find music"
+            placeholder="Search songs"
+          />
           <button type="button" id="findSong">Search Apple Music</button>
           <div id="songResults"></div>
           <ol id="favorites"></ol>
@@ -103,10 +116,7 @@
       <dialog id="book">
         <button id="close" class="quiet">Close</button>
         <h2>Schedule a ride</h2>
-        <p>
-          Review your fare, then save a card with Stripe. Return here to finish
-          your request. Brent must approve the ride before your card is charged.
-        </p>
+        <p>Enter your route to see your total.</p>
         <form id="booking">
           <label
             >First and last name<input
@@ -133,7 +143,7 @@
           <div id="stops"></div>
           <button type="button" class="quiet" id="addStop">+ Add stop</button
           ><label
-            >Pickup time · Central<input
+            >Pickup time · Central (at least 20 minutes ahead)<input
               type="datetime-local"
               name="pickup"
               required /></label
@@ -177,36 +187,75 @@
               <option value="25">25%</option>
               <option value="custom">Custom</option>
             </select></label
-          ><label
+          ><label id="customLabel" hidden
             >Custom tip ($)<input
               type="number"
               min="0"
               step=".01"
               name="custom"
           /></label>
-          <p>
-            First five minutes at pickup free, then $1 per started minute up to
-            $10. First stop free, then $5 per stop. After five minutes at each
-            stop, $0.50 per started minute. Actual tolls extra.
-          </p>
-          <p>
-            We use your contact and trip details to handle your request. As you
-            type, Apple Maps receives address searches to suggest places and
-            estimate your fare. Only submit details for your own ride.
-          </p>
+          <div id="routePanel" hidden>
+            <div
+              id="fareMap"
+              role="img"
+              aria-label="Driving route from pickup to destination"
+            ></div>
+            <div class="grandTotal">Total <strong id="price"></strong></div>
+          </div>
           <p id="quote" role="status"></p>
+          <section id="timeHelp" hidden>
+            <p id="timeWarning" role="alert"></p>
+            <button type="button" id="useTime"></button>
+            <button type="button" id="editTime" class="quiet">
+              Choose another time
+            </button>
+          </section>
           <div id="consent" hidden>
-            <p>
-              Cancel 24 hours or more before pickup for a full refund. Later
-              cancellations cost the full fare. Booking tips are refunded on
-              cancellation.
-            </p>
-            <label
+            <div id="cardFields">
+              <label
+                >Card number
+                <div class="cardInput" id="cardNum"></div
+              ></label>
+              <div class="pair">
+                <label
+                  >Expiration
+                  <div class="cardInput" id="cardExpiry"></div></label
+                ><label
+                  >Security code
+                  <div class="cardInput" id="cardCvc"></div
+                ></label>
+              </div>
+              <label
+                >Billing ZIP code<input
+                  id="billingZip"
+                  autocomplete="billing postal-code"
+                  inputmode="numeric"
+                  maxlength="10"
+              /></label>
+            </div>
+            <details>
+              <summary>Booking and cancellation policy</summary>
+              <p>
+                Cancel at least 24 hours ahead for a full refund. Later
+                cancellations cost the fare. Booking tips are refunded on
+                cancellation. The first stop is free, then $5 per stop. Pickup
+                waiting costs $1 per started minute after five minutes, up to
+                $10. Stop waiting costs $0.50 per started minute after five
+                minutes. Tolls are extra.
+              </p>
+              <p>
+                Apple Maps receives address searches and route details. Stripe
+                processes card details. ZYPKC uses your contact details for your
+                ride.
+              </p>
+            </details>
+            <label class="authorize"
               ><input type="checkbox" id="authorize" /><span
                 id="authorization"
               ></span
             ></label>
           </div>
+          <p id="checkoutError" role="alert"></p>
           <button id="submit">Get fare</button>
         </form>
       </dialog>

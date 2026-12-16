@@ -29,7 +29,7 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       },
     }
     db.exec(fs.readFileSync('hosted/drizzle/0002.sql', 'utf8'))
-    db.exec(fs.readFileSync('hosted/drizzle/0003.sql','utf8'))
+    db.exec(fs.readFileSync('hosted/drizzle/0003.sql', 'utf8'))
     DB.batch = (stmts) => stmts.map((x) => x.run())
     let ride,
       pi,
@@ -46,23 +46,17 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
           routes: [{ distanceMeters: 12000, durationSeconds: 1200 }],
         })
       if (p === '/v1/customers') return ok({ id: 'cus_1' })
-      if (p === '/v1/checkout/sessions') {
-        ride = data.client_reference_id
-        assert.equal(data.mode, 'setup')
-        return ok({ id: 'cs_1', url: 'https://checkout.stripe.com/test' })
+      if (p === '/v1/setup_intents') {
+        ride = data['metadata[ride]']
+        assert.equal(data.usage, 'off_session')
+        return ok({ id: 'seti_1', client_secret: 'test' })
       }
-      if (p === '/v1/checkout/sessions/cs_1')
+      if (p === '/v1/setup_intents/seti_1')
         return ok({
-          customer: 'cus_1',
-          client_reference_id: ride,
-          mode: 'setup',
-          status: 'complete',
-          setup_intent: {
-            status: 'succeeded',
-            customer: 'cus_1',
-            payment_method: 'pm_1',
-            metadata: { ride },
-          },
+          status: 'succeeded',
+          usage: 'off_session',
+          payment_method: 'pm_1',
+          metadata: { ride },
         })
       if (p === '/v1/payment_intents') {
         pi = {
@@ -123,6 +117,27 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
           env,
         )
       ).json()
+    if (mode === 'paid') {
+      const initial = await call('state', true)
+      const start = await call('service', true, { epoch: initial.epoch })
+      const visitor = await call('state')
+      assert.equal(visitor.joined, false)
+      assert.ok((await call('join')).error)
+      assert.deepEqual((await call('state', true)).people, [])
+      const join = { epoch: visitor.joinEpoch, intent: 'joinMusic' }
+      assert.equal((await call('join', false, join)).joined, true)
+      await call('join', false, join)
+      assert.equal((await call('state', true)).people.length, 1)
+      const end = await call('end', true, { epoch: start.epoch })
+      assert.deepEqual(end.people, [])
+      assert.ok((await call('join', false, join)).error)
+      assert.equal((await call('state')).joined, false)
+      assert.deepEqual((await call('state', true)).people, [])
+      assert.equal(
+        (await call('join', false, { ...join, epoch: end.epoch })).num,
+        2,
+      )
+    }
     const args = {
       name: 'Test Rider',
       phone: '5555555555',
@@ -133,15 +148,55 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       count: 1,
       tip: 20,
     }
-    const customer={name:'Local Test',phone:'+1 (816) 555-0131',address:'Home',notes:'Private'}
+    const customer = {
+      name: 'Local Test',
+      phone: '+1 (816) 555-0131',
+      address: 'Home',
+      notes: 'Private',
+    }
     assert.ok((await call('contacts')).error)
-    assert.ok((await call('saveContact',false,customer)).error)
-    const record=(await call('saveContact',true,customer)).contacts[0]
-    assert.equal(record.phone,'8165550131')
-    assert.ok((await call('saveContact',true,customer)).error)
-    assert.equal((await call('saveContact',true,{...record,notes:'Edited'})).contacts[0].notes,'Edited')
-    assert.ok((await call('saveContact',true,record)).error)
-    assert.equal((await call('trips')).trips.length,0)
+    assert.ok((await call('saveContact', false, customer)).error)
+    const record = (await call('saveContact', true, customer)).contacts[0]
+    assert.equal(record.phone, '8165550131')
+    assert.ok((await call('saveContact', true, customer)).error)
+    assert.equal(
+      (await call('saveContact', true, { ...record, notes: 'Edited' }))
+        .contacts[0].notes,
+      'Edited',
+    )
+    assert.ok((await call('saveContact', true, record)).error)
+    assert.equal((await call('trips')).trips.length, 0)
+    const soon = { ...args, time: clock + 60000 }
+    const preview = await call('estimate', false, soon)
+    assert.equal(preview.tooSoon, true)
+    assert.equal(preview.fare, 1400)
+    assert.ok(
+      (await call('request', false, { ...soon, total: 1680, authorize: true }))
+        .error,
+    )
+    const manual = {
+      ...soon,
+      requestId: crypto.randomUUID(),
+      total: 1400,
+      tip: 0,
+    }
+    assert.ok((await call('scheduleRide', false, manual)).error)
+    const saved = await call('scheduleRide', true, manual)
+    assert.equal(saved.trips?.[0]?.status, 'approved', saved.error)
+    assert.equal(saved.trips[0].paid, false)
+    assert.equal(saved.trips[0].direct, true)
+    assert.equal((await call('scheduleRide', true, manual)).trips.length, 1)
+    assert.ok(
+      (
+        await call('scheduleRide', true, {
+          ...manual,
+          requestId: crypto.randomUUID(),
+        })
+      ).error,
+    )
+    assert.equal((await call('trips')).trips.length, 0)
+    assert.equal(charges, 0)
+    db.prepare('DELETE FROM trips WHERE id=?').run(manual.requestId)
     const estimate = await call('estimate', false, args)
     assert.equal(estimate.fare, 1400)
     assert.ok((await call('paymentHealth')).error)
@@ -170,7 +225,7 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       total: mode === 'series' ? 3360 : 1680,
       authorize: true,
     })
-    assert.equal(setup.url, 'https://checkout.stripe.com/test', setup.error)
+    assert.equal(setup.secret, 'test', setup.error)
     assert.equal((await call('trips', true)).trips.length, 0)
     const r = await call(decline ? 'trips' : 'confirm')
     assert.equal(r.trips[0].status, 'pending')

@@ -86,8 +86,8 @@ $('findSong').onclick = liveMusic(
       for (const song of list) {
         const el = document.createElement('button')
         el.type = 'button'
-        el.className = 'quiet'
-        el.textContent = '+ ' + song.title + ' · ' + song.artist
+        el.className = 'songRow artist'
+        el.innerHTML = musicInfo(song) + '<span>＋</span>'
         el.onclick = () => {
           if (chosenSongs.length >= 25)
             return alert('Up to 25 songs per playlist.')
@@ -101,7 +101,8 @@ $('findSong').onclick = liveMusic(
     for (const p of playlists) {
       const el = document.createElement('button')
       el.type = 'button'
-      el.textContent = 'Browse playlist · ' + p.title + ' · ' + p.artist
+      el.className = 'songRow artist'
+      el.innerHTML = musicInfo(p) + '<span>›</span>'
       el.onclick = async () => {
         try {
           const result = await rideCall('playlistTracks', { id: p.id })

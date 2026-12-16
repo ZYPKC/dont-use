@@ -29,32 +29,51 @@ async function musicData(env, path) {
   guard(r.ok, 'Music search unavailable. Try again.')
   return r.json()
 }
+function cover(a) {
+  const u = a?.artwork?.url
+  return /^https:\/\/[a-zA-Z0-9.-]+\.mzstatic\.com\//.test(u || '')
+    ? u.replace('{w}', '320').replace('{h}', '320')
+    : undefined
+}
 function songList(items = []) {
   return items
     .filter((t) => t.type === 'songs' && t.attributes?.name)
     .map((t) => ({
       id: t.id,
       title: t.attributes.name,
+      artwork: cover(t.attributes),
+      durationMs: t.attributes.durationInMillis,
       artist: t.attributes.artistName || 'Apple Music',
     }))
 }
 async function apple(env, path) {
   return songList((await musicData(env, path)).data)
 }
-async function catalog(env, term) {
+async function catalog(env, term, kind) {
   const q = clean(term, 90)
   guard(q.length >= 2, 'Type at least two characters.')
   const data = await musicData(
     env,
-    'search?types=songs,playlists&limit=16&term=' + encodeURIComponent(q),
+    'search?types=' +
+      ({ Song: 'songs', Artist: 'artists', Playlist: 'playlists' }[kind] ||
+        'songs,playlists') +
+      '&limit=16&term=' +
+      encodeURIComponent(q),
   )
   return {
     songs: songList(data.results?.songs?.data),
+    artists: (data.results?.artists?.data || []).map((t) => ({
+      id: t.id,
+      title: t.attributes.name,
+      artist: (t.attributes.genreNames || [])[0] || 'Artist',
+      artwork: cover(t.attributes),
+    })),
     playlists: (data.results?.playlists?.data || [])
       .filter((p) => p.attributes?.name)
       .map((p) => ({
         id: p.id,
         title: p.attributes.name,
+        artwork: cover(p.attributes),
         artist: p.attributes.curatorName || 'Apple Music',
       })),
   }
@@ -93,6 +112,7 @@ async function serve(req, env) {
       files[
         path === '/book' ||
         path === '/' ||
+        path === '/pay' ||
         path === '/scan' ||
         path === '/driver'
           ? '/index.html'
@@ -111,7 +131,7 @@ async function serve(req, env) {
           'X-Content-Type-Options': 'nosniff',
           'Referrer-Policy': 'no-referrer',
           'Content-Security-Policy':
-            "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://js.stripe.com https://cdn.apple-mapkit.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.mzstatic.com https://*.apple.com https://*.apple-mapkit.com https://*.stripe.com; worker-src 'self' blob:; connect-src 'self' https://*.stripe.com https://*.stripe.network https://*.apple.com https://*.apple-mapkit.com blob:; frame-src https://*.stripe.com https://*.stripe.network https://hooks.stripe.com; font-src 'self' data: https://*.apple.com https://*.apple-mapkit.com; frame-ancestors 'none'; base-uri 'none'",
         },
       },
     )
@@ -136,6 +156,8 @@ async function serve(req, env) {
     guard(driver)
     return contacts(db, b)
   }
+  if (op === 'publicConfig')
+    return answer({ maps: env.MAPS_WEB, pk: env.STRIPE_PUBLIC })
   if (op === 'paymentHealth') {
     guard(driver)
     const check = await stripe(env, 'balance')
@@ -151,7 +173,13 @@ async function serve(req, env) {
     guard(!driver)
     return profile(db, me, { ...b, env })
   }
-  if (op === 'catalog') return answer(await catalog(env, b.term))
+  if (op === 'catalog') return answer(await catalog(env, b.term, b.kind))
+  if (op === 'artistSongs') {
+    guard(/^\d{1,20}$/.test(b.id))
+    return answer({
+      songs: await apple(env, 'artists/' + b.id + '/view/top-songs?limit=25'),
+    })
+  }
   if (op === 'playlistTracks')
     return answer({ songs: await playlistTracks(env, b.id) })
   if (
@@ -162,10 +190,14 @@ async function serve(req, env) {
       'trips',
       'request',
       'estimate',
+      'scheduleRide',
+      'pickupCheckout',
+      'checkPayment',
       'message',
       'cancel',
       'status',
       'confirm',
+      'abandon',
     ].includes(op)
   )
     return bookings(env, me, driver, b)
@@ -183,6 +215,10 @@ async function serve(req, env) {
     }
     if (op === 'join') {
       guard(s.service, 'Brent has not started music service yet.')
+      guard(
+        !driver && b.intent === 'joinMusic' && b.epoch === s.epoch,
+        'Scan the headrest code again and tap Join music.',
+      )
       guard(!p?.blocked, 'Disconnected for this ride.')
       if (!p) {
         p = { hash: me, num: ++s.number }
@@ -218,6 +254,7 @@ async function serve(req, env) {
         )
         if (!s.now) next()
       } else if (['pause', 'skip', 'finished'].includes(op)) {
+        if (op === 'finished') guard(driver)
         guard(s.now && s.now.qid === b.qid && (driver || s.now.num === p.num))
         if (op === 'pause') s.paused = !s.paused
         else next()
@@ -260,6 +297,7 @@ async function serve(req, env) {
     const joined = !!p && !p.blocked
     return answer({
       service: s.service,
+      joinEpoch: !driver && s.service && !p?.blocked ? s.epoch : undefined,
       driver,
       joined,
       num: p?.num,

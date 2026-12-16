@@ -162,9 +162,39 @@ $('showTrips').onclick = async () => {
 let amount,
   revision = 0
 const form = $('booking')
+const centralInput = (n) =>
+  new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'America/Chicago',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  })
+    .format(n)
+    .replace(' ', 'T')
+const nextSlot = () => Math.ceil((Date.now() + 1500000) / 300000) * 300000
+form.elements.pickup.value = centralInput(nextSlot())
+$('editTime').onclick = () => {
+  form.elements.pickup.scrollIntoView({ block: 'center' })
+  form.elements.pickup.focus()
+}
+$('useTime').onclick = () => {
+  form.elements.pickup.value = centralInput(nextSlot())
+  form.oninput()
+  form.requestSubmit()
+}
 form.oninput = (e) => {
-  if (e?.target?.id === 'authorize') return
+  if (e?.target?.closest('#consent')) return
+  $('routePanel').hidden = true
+  $('customLabel').hidden = form.elements.tip.value !== 'custom'
+  $('checkoutError').textContent = ''
+  setupAttempt = null
   revision++
+  $('timeHelp').hidden = true
+
+  $('submit').hidden = false
   $('consent').hidden = true
   $('authorize').checked = false
   $('submit').disabled = false
@@ -202,53 +232,66 @@ form.onsubmit = async (e) => {
       )
       return
     }
+    if (
+      !b.name.trim().includes(' ') ||
+      !/^1?\d{10}$/.test(b.phone.replace(/\D/g, ''))
+    )
+      throw Error('Enter your first and last name and 10-digit phone number.')
     if (amount === undefined) {
       submit.textContent = 'Checking route…'
       const captured = revision
       const q = await rideCall('estimate', b)
       if (captured !== revision) return
       amount = q.total
-      $('quote').textContent =
-        q.legs
-          .map(
-            (l) =>
-              when(l.time) +
-              ' CT · ' +
-              l.from +
-              ' → ' +
-              l.to +
-              '\nFare ' +
-              usd(l.fare) +
-              ' + tip ' +
-              usd(l.tip) +
-              ' · ' +
-              l.minutes +
-              ' min',
-          )
-          .join('\n') +
-        '\nTotal ' +
-        usd(amount)
-      $('authorization').textContent =
-        'I authorize ZYPKC to save my card with Stripe. ' +
-        (b.payment === 'cash'
-          ? 'I will pay cash at pickup. Charge my backup card the fare for a late cancellation.'
-          : 'Charge the listed fare and tip on approval for the first ride and at midnight Central on each later pickup date, or after approval if already that day, even when offline.')
-      $('consent').hidden = false
-      submit.textContent = 'Continue to Stripe'
-    } else {
-      if (!$('authorize').checked) {
-        alert('Review the authorization and check the box before continuing.')
+      $('quote').textContent = ''
+      showRoute(q, captured)
+      if (q.tooSoon) {
+        amount = undefined
+        $('timeHelp').hidden = false
+        $('timeWarning').textContent =
+          'You can see the fare now. Pickup must be at least 20 minutes away. The earliest time you can request is ' +
+          when(q.earliest) +
+          ' CT.'
+        $('useTime').textContent = 'Check ' + when(nextSlot()) + ' CT'
+        submit.hidden = true
+        $('timeHelp').scrollIntoView({ block: 'center' })
         return
       }
-      const response = await rideCall('request', {
-        ...b,
-        total: amount,
-        authorize: true,
-      })
-      location.assign(response.url)
+      $('authorization').textContent =
+        b.payment === 'cash'
+          ? 'I authorize a saved backup card for late cancellation. I’ll pay cash at pickup.'
+          : q.legs.length > 1
+            ? 'Save my card and charge each ride as scheduled. The first charge is on approval, later charges at midnight Central on pickup day or on approval if later.'
+            : 'Save my card and charge ' +
+              usd(amount) +
+              ' when Brent approves this ride.'
+      $('consent').hidden = false
+      $('routePanel').scrollIntoView({ block: 'start' })
+      submit.textContent = 'Request Ride'
+      mountCard().catch((e) => showProblem(e.message))
+    } else {
+      if (!$('authorize').checked) {
+        showProblem('Check the authorization box to request this ride.')
+        return
+      }
+      submit.textContent = 'Verifying card…'
+      for (const el of form.querySelectorAll('input,select,textarea,button'))
+        el.disabled = true
+      try {
+        await submitBooking(b)
+      } catch (e) {
+        showProblem(e.message)
+      } finally {
+        for (const el of form.querySelectorAll('input,select,textarea,button'))
+          el.disabled = false
+        submit.textContent = amount === undefined ? 'Get fare' : 'Request Ride'
+      }
     }
   } catch (e) {
     $('quote').textContent = e.message
+    $('quote').scrollIntoView({ block: 'center' })
+    $('authorize').checked = false
+    $('consent').hidden = true
     amount = undefined
     submit.textContent = 'Get fare'
   } finally {
@@ -278,9 +321,17 @@ if (admin) {
   $('submit').textContent = 'Get fare and link'
   $('showTrips').textContent = 'Ride requests'
 }
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) {
+    form.oninput()
+  }
+})
 if (location.pathname === '/book') sheet.showModal()
 const confirmation = new URLSearchParams(location.search).get('confirmed')
 if (new URLSearchParams(location.search).has('canceled')) {
+  rideCall('abandon', {
+    trip: new URLSearchParams(location.search).get('canceled'),
+  }).catch(() => {})
   $('error').textContent =
     'Card setup canceled. No ride was submitted or charged.'
   history.replaceState(null, '', '/')
@@ -296,4 +347,15 @@ if (confirmation) {
     .catch((e) => {
       $('error').textContent = e.message
     })
+}
+const pickupReturn = new URLSearchParams(location.search).get('pickupPayment')
+if (pickupReturn) {
+  const message = document.createElement('p')
+  message.className = 'card'
+  message.textContent =
+    pickupReturn === 'return'
+      ? 'Thanks. Brent will verify your payment in the driver app.'
+      : 'Card checkout closed. Check with Brent before trying again.'
+  document.querySelector('main').prepend(message)
+  history.replaceState(null, '', '/')
 }

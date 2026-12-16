@@ -41,12 +41,16 @@ async function drive(env, origin, destination) {
       new URLSearchParams({ origin, destination }),
     { headers: { Authorization: 'Bearer ' + mapKey }, redirect: 'manual' },
   )
-  const trip = r.ok && (await r.json()).routes?.[0]
+  const data = r.ok && (await r.json())
+  const trip = data?.routes?.[0]
   guard(
     trip && trip.distanceMeters > 0,
     'Check the complete addresses including city and state.',
   )
   return {
+    geometry: (trip.stepIndexes || [])
+      .flatMap((i) => data.stepPaths?.[data.steps[i].stepPathIndex] || [])
+      .map((p) => [p.latitude, p.longitude]),
     meters: trip.distanceMeters,
     minutes: Math.ceil(trip.durationSeconds / 60),
   }
@@ -108,14 +112,40 @@ async function bookings(env, me, driver, b) {
     }
     return jsonReply(rides)
   }
-  if (b.op === 'estimate' || b.op === 'request') {
+  if (b.op === 'scheduleRide' || b.op === 'estimate' || b.op === 'request') {
+    const direct = b.op === 'scheduleRide'
+    if (direct) guard(driver)
+    const phoneKey = String(b.phone || '')
+      .replace(/\D/g, '')
+      .slice(-10)
+    const customerKey = driver ? await digest('dispatch:' + phoneKey) : me
+    if (direct) {
+      guard(/^[a-f0-9-]{36}$/i.test(b.requestId), 'Missing booking reference')
+      const prior = await db
+        .prepare('SELECT owner FROM trips WHERE id=?')
+        .bind(b.requestId)
+        .first()
+      if (prior) {
+        guard(prior.owner === customerKey)
+        return jsonReply(await list())
+      }
+    }
     const from = clean(b.from),
       to = clean(b.to),
       time = Number(b.time),
       count = Number(b.count)
+    const early = !driver && time < Date.now() + 1200000
     guard(
-      time >= Date.now() + 1200000 && time <= Date.now() + 600 * 86400000,
-      'Book between 20 minutes and 600 days ahead.',
+      Number.isSafeInteger(time) && time <= Date.now() + 600 * 86400000,
+      'Choose a pickup within 600 days.',
+    )
+    guard(
+      !driver || time >= Date.now() - 60000,
+      'Choose a current or future pickup.',
+    )
+    guard(
+      !early || b.op === 'estimate',
+      'Pickup must be at least 20 minutes away. Tap Get fare for an updated time.',
     )
     guard(
       Number.isInteger(count) && count >= 1 && count <= 4,
@@ -124,16 +154,18 @@ async function bookings(env, me, driver, b) {
     const stops = (b.stops || []).map((x) => clean(x))
     guard(stops.length <= 8, 'Up to eight stops per request')
     const pts = [from, ...stops, to]
+    const geometry = []
     let meters = 0,
       minutes = stops.length * 5
     for (let i = 1; i < pts.length; i++) {
       const d = await drive(env, pts[i - 1], pts[i])
+      geometry.push(d.geometry)
       meters += d.meters
       minutes += d.minutes
     }
     const rate = await db
       .prepare('SELECT cents FROM rates WHERE id=?')
-      .bind(await rateKey(me, from, to))
+      .bind(await rateKey(customerKey, from, to))
       .first()
     const fare =
       (rate?.cents || price(meters)) + Math.max(0, stops.length - 1) * 500
@@ -201,6 +233,18 @@ async function bookings(env, me, driver, b) {
       )
     }
     const total = legs.reduce((v, l) => v + l.fare + l.tip, 0)
+    if (early)
+      return answer({
+        fare,
+        tip,
+        minutes,
+        legs,
+        geometry,
+        total,
+        miles: meters / 1609.344,
+        tooSoon: true,
+        earliest: Math.ceil((Date.now() + 1200000) / 60000) * 60000,
+      })
     const confirmed = (
       await db
         .prepare(
@@ -234,7 +278,61 @@ async function bookings(env, me, driver, b) {
           'An additional pickup is unavailable.',
         )
       }
-    if (b.op === 'estimate') return answer({ fare, tip, minutes, legs, total })
+    const miles = meters / 1609.344
+    if (b.op === 'estimate')
+      return answer({
+        fare,
+        tip,
+        minutes,
+        legs,
+        geometry,
+        total,
+        miles,
+        standing: !!rate?.cents,
+      })
+    if (direct) {
+      guard(
+        b.total === total && tip === 0 && !extra.length,
+        'Review the updated fare before scheduling.',
+      )
+      const phone = clean(b.phone, 32).replace(/\D/g, '')
+      guard(/^1?\d{10}$/.test(phone), 'Enter a valid US phone number.')
+      const trip = {
+        id: b.requestId,
+        name: clean(b.name, 90),
+        phone: phoneKey,
+        email: String(b.email || '').slice(0, 160),
+        from,
+        to,
+        time,
+        count,
+        stops,
+        minutes,
+        miles,
+        fare,
+        tip: 0,
+        total,
+        paid: false,
+        direct: true,
+        messages: [],
+        status: 'approved',
+      }
+      const saved = await db
+        .prepare(
+          "INSERT OR IGNORE INTO trips SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM trips WHERE pickup<? AND pickup+(json_extract(body,'$.minutes')+10)*60000>? AND json_extract(body,'$.status') IN ('charging','approved','on the way','arrived','riding'))",
+        )
+        .bind(
+          trip.id,
+          customerKey,
+          time,
+          JSON.stringify(trip),
+          time + (minutes + 10) * 60000,
+          time,
+        )
+        .run()
+      guard(saved.meta.changes, 'Schedule changed. Refresh and try again.')
+      return jsonReply(await list())
+    }
     guard(
       !driver && b.authorize === true,
       'Please authorize the quoted fare before continuing.',
@@ -282,12 +380,12 @@ async function bookings(env, me, driver, b) {
       trip.series = trip.id
       trip.legCount = legs.length
     }
-    const url = await checkout(env, trip)
+    const result = await checkout(env, trip)
     await db
       .prepare('INSERT INTO trips VALUES (?,?,?,?)')
       .bind(trip.id, me, time, JSON.stringify(trip))
       .run()
-    return answer({ url })
+    return answer(result)
   }
   const row = await db
     .prepare('SELECT owner,body FROM trips WHERE id=?')
@@ -329,6 +427,33 @@ async function bookings(env, me, driver, b) {
       .run()
     guard(saved.meta.changes, 'Ride changed. Refresh and try again.')
     original = body
+  }
+  if (b.op === 'abandon') {
+    guard(!driver && t.status === 'setup')
+    const session = t.billing.setup
+      ? await stripe(
+          env,
+          'setup_intents/' + encodeURIComponent(t.billing.setup) + '/cancel',
+          {},
+          t.id + '-abandon',
+        )
+      : await stripe(
+          env,
+          'checkout/sessions/' +
+            encodeURIComponent(t.billing.session) +
+            '/expire',
+          {},
+          t.id + '-abandon',
+        )
+    guard(
+      ['expired', 'canceled'].includes(session.status),
+      'Refresh your ride requests to check card setup.',
+    )
+    await db
+      .prepare('DELETE FROM trips WHERE id=? AND owner=? AND body=?')
+      .bind(t.id, me, original)
+      .run()
+    return answer({ closed: true })
   }
   if (b.op === 'confirm') {
     guard(!driver)
@@ -386,17 +511,45 @@ async function bookings(env, me, driver, b) {
     )
     return jsonReply(await list())
   }
+  if (b.op === 'pickupCheckout' || b.op === 'checkPayment') {
+    guard(
+      driver &&
+        t.direct &&
+        !t.paid &&
+        ['approved', 'on the way', 'arrived'].includes(t.status),
+    )
+    if (t.billing?.session || t.billing?.intent) await reconcilePickup(env, t)
+    if (
+      b.op === 'pickupCheckout' &&
+      !t.paid &&
+      !(t.billing?.session || t.billing?.intent)
+    ) {
+      await createPickupPayment(env, t)
+    }
+    await write()
+    return jsonReply(await list())
+  }
   if (b.op === 'cash') {
     guard(
-      driver && t.cash && !t.paid && t.status === 'arrived',
+      driver &&
+        (t.cash ||
+          (t.direct &&
+            !t.stops.length &&
+            !(t.billing?.session || t.billing?.intent))) &&
+        !t.paid &&
+        t.status === 'arrived',
       'Cash can only be logged once at pickup.',
     )
+    t.cash = true
     t.cashReceived = Date.now()
     t.paid = true
   } else if (b.op === 'message') {
     guard(!['setup', 'charging', 'refunding'].includes(t.status))
     t.messages.push({ driver, text: clean(b.text, 600), time: Date.now() })
   } else if (b.op === 'cancel') {
+    if (t.direct && !t.paid && (t.billing?.session || t.billing?.intent)) {
+      await reconcilePickup(env, t, true)
+    }
     guard(
       [
         'pending',
@@ -529,7 +682,7 @@ async function bookings(env, me, driver, b) {
         'Complete the current ride first.',
       )
     if (b.status === 'on the way')
-      guard(t.paid || t.cash, 'Collect payment before leaving.')
+      guard(t.paid || t.cash || t.direct, 'Collect payment before leaving.')
     if (b.status === 'arrived') t.arrival = Date.now()
     if (b.status === 'riding') {
       guard(t.paid === true, 'Payment required before departure')
