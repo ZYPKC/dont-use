@@ -29,6 +29,7 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       },
     }
     db.exec(fs.readFileSync('hosted/drizzle/0002.sql', 'utf8'))
+    db.exec(fs.readFileSync('hosted/drizzle/0003.sql','utf8'))
     DB.batch = (stmts) => stmts.map((x) => x.run())
     let ride,
       pi,
@@ -132,6 +133,15 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       count: 1,
       tip: 20,
     }
+    const customer={name:'Local Test',phone:'+1 (816) 555-0131',address:'Home',notes:'Private'}
+    assert.ok((await call('contacts')).error)
+    assert.ok((await call('saveContact',false,customer)).error)
+    const record=(await call('saveContact',true,customer)).contacts[0]
+    assert.equal(record.phone,'8165550131')
+    assert.ok((await call('saveContact',true,customer)).error)
+    assert.equal((await call('saveContact',true,{...record,notes:'Edited'})).contacts[0].notes,'Edited')
+    assert.ok((await call('saveContact',true,record)).error)
+    assert.equal((await call('trips')).trips.length,0)
     const estimate = await call('estimate', false, args)
     assert.equal(estimate.fare, 1400)
     assert.ok((await call('paymentHealth')).error)

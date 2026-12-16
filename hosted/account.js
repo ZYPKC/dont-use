@@ -77,28 +77,46 @@ profileForm.onsubmit = async (e) => {
     alert(e.message)
   }
 }
-$('findSong').onclick = async () => {
-  try {
-    const result = await rideCall('catalog', { term: $('songQuery').value })
-    $('songResults').replaceChildren()
-    for (const song of result.songs) {
+$('findSong').onclick = liveMusic(
+  $('songQuery'),
+  $('songResults'),
+  ({ songs, playlists }) => {
+    const box = $('songResults')
+    function showTracks(list) {
+      for (const song of list) {
+        const el = document.createElement('button')
+        el.type = 'button'
+        el.className = 'quiet'
+        el.textContent = '+ ' + song.title + ' · ' + song.artist
+        el.onclick = () => {
+          if (chosenSongs.length >= 25)
+            return alert('Up to 25 songs per playlist.')
+          chosenSongs.push(song)
+          displaySongs()
+          el.disabled = true
+        }
+        box.append(el)
+      }
+    }
+    for (const p of playlists) {
       const el = document.createElement('button')
       el.type = 'button'
-      el.className = 'quiet'
-      el.textContent = '+ ' + song.title + ' · ' + song.artist
-      el.onclick = () => {
-        if (chosenSongs.length >= 25)
-          return alert('Up to 25 songs per playlist.')
-        chosenSongs.push(song)
-        displaySongs()
-        $('songResults').replaceChildren()
+      el.textContent = 'Browse playlist · ' + p.title + ' · ' + p.artist
+      el.onclick = async () => {
+        try {
+          const result = await rideCall('playlistTracks', { id: p.id })
+          if (!el.isConnected) return
+          box.replaceChildren()
+          showTracks(result.songs)
+        } catch (e) {
+          alert(e.message)
+        }
       }
-      $('songResults').append(el)
+      box.append(el)
     }
-  } catch (e) {
-    alert(e.message)
-  }
-}
+    showTracks(songs)
+  },
+)
 $('favorites').onclick = (e) => {
   if (e.target.dataset.remove !== undefined) {
     chosenSongs.splice(Number(e.target.dataset.remove), 1)

@@ -29,33 +29,56 @@ async function musicData(env, path) {
   guard(r.ok, 'Music search unavailable. Try again.')
   return r.json()
 }
-function songList(items=[]){
- return items.filter(t=>t.type==='songs'&&t.attributes?.name).map(t=>({id:t.id,title:t.attributes.name,artist:t.attributes.artistName||'Apple Music'}))
+function songList(items = []) {
+  return items
+    .filter((t) => t.type === 'songs' && t.attributes?.name)
+    .map((t) => ({
+      id: t.id,
+      title: t.attributes.name,
+      artist: t.attributes.artistName || 'Apple Music',
+    }))
 }
-async function apple(env,path){return songList((await musicData(env,path)).data)}
-async function catalog(env,term){
- const q=clean(term,90)
- guard(q.length>=2,'Type at least two characters.')
- const data=await musicData(env,'search?types=songs,playlists&limit=16&term='+encodeURIComponent(q))
- return {songs:songList(data.results?.songs?.data),playlists:(data.results?.playlists?.data||[]).filter(p=>p.attributes?.name).map(p=>({id:p.id,title:p.attributes.name,artist:p.attributes.curatorName||'Apple Music'}))}
+async function apple(env, path) {
+  return songList((await musicData(env, path)).data)
 }
-async function playlistTracks(env,id){
- guard(/^pl\.[a-zA-Z0-9_-]{1,100}$/.test(id),'Check the playlist.')
- const tracks=[]
- let path='playlists/'+id+'/tracks?limit=100'
- for(let page=0;path&&page<20;page++){
-   const data=await musicData(env,path)
-   tracks.push(...songList(data.data))
-   path=''
-   if(data.next){
-    const next=new URL(data.next,'https://api.music.apple.com')
-    guard(next.pathname==='/v1/catalog/us/playlists/'+id+'/tracks','Unexpected playlist page')
-    path='playlists/'+id+'/tracks'+next.search
-   }
- }
- guard(!path,'This playlist is too large to load at once.')
- guard(tracks.length,'No playable songs found.')
- return tracks
+async function catalog(env, term) {
+  const q = clean(term, 90)
+  guard(q.length >= 2, 'Type at least two characters.')
+  const data = await musicData(
+    env,
+    'search?types=songs,playlists&limit=16&term=' + encodeURIComponent(q),
+  )
+  return {
+    songs: songList(data.results?.songs?.data),
+    playlists: (data.results?.playlists?.data || [])
+      .filter((p) => p.attributes?.name)
+      .map((p) => ({
+        id: p.id,
+        title: p.attributes.name,
+        artist: p.attributes.curatorName || 'Apple Music',
+      })),
+  }
+}
+async function playlistTracks(env, id) {
+  guard(/^pl\.[a-zA-Z0-9_-]{1,100}$/.test(id), 'Check the playlist.')
+  const tracks = []
+  let path = 'playlists/' + id + '/tracks?limit=100'
+  for (let page = 0; path && page < 20; page++) {
+    const data = await musicData(env, path)
+    tracks.push(...songList(data.data))
+    path = ''
+    if (data.next) {
+      const next = new URL(data.next, 'https://api.music.apple.com')
+      guard(
+        next.pathname === '/v1/catalog/us/playlists/' + id + '/tracks',
+        'Unexpected playlist page',
+      )
+      path = 'playlists/' + id + '/tracks' + next.search
+    }
+  }
+  guard(!path, 'This playlist is too large to load at once.')
+  guard(tracks.length, 'No playable songs found.')
+  return tracks
 }
 async function serve(req, env) {
   const url = new URL(req.url),
@@ -128,8 +151,9 @@ async function serve(req, env) {
     guard(!driver)
     return profile(db, me, { ...b, env })
   }
-  if(op==='catalog')return answer(await catalog(env,b.term))
-  if(op==='playlistTracks')return answer({songs:await playlistTracks(env,b.id)})
+  if (op === 'catalog') return answer(await catalog(env, b.term))
+  if (op === 'playlistTracks')
+    return answer({ songs: await playlistTracks(env, b.id) })
   if (
     [
       'rate',
@@ -145,7 +169,7 @@ async function serve(req, env) {
     ].includes(op)
   )
     return bookings(env, me, driver, b)
-  let songs,playlists,selected
+  let songs, playlists, selected
   for (let retry = 0; retry < 5; retry++) {
     const row = await db
       .prepare('SELECT revision,body FROM service WHERE id=1')
@@ -171,19 +195,28 @@ async function serve(req, env) {
         'Ride has ended. Scan again for your next ride.',
       )
       if (op === 'search') {
-        ;({songs,playlists}=await catalog(env,b.term))
-      } else if (op==='add'||op==='addPlaylist') {
-        if(!selected){
-          if(op==='addPlaylist')selected=await playlistTracks(env,b.id)
-          else{
+        ;({ songs, playlists } = await catalog(env, b.term))
+      } else if (op === 'add' || op === 'addPlaylist') {
+        if (!selected) {
+          if (op === 'addPlaylist') selected = await playlistTracks(env, b.id)
+          else {
             guard(/^\d+$/.test(b.id))
-            selected=await apple(env,'songs/'+b.id)
-            guard(selected.length,'Track unavailable')
+            selected = await apple(env, 'songs/' + b.id)
+            guard(selected.length, 'Track unavailable')
           }
         }
-        const i=s.queue.findIndex(x=>x.playlist)
-        s.queue.splice(i<0?s.queue.length:i,0,...selected.map(t=>({...t,qid:uid(),num:driver?0:p.num,playlist:op==='addPlaylist'})))
-        if(!s.now)next()
+        const i = s.queue.findIndex((x) => x.playlist)
+        s.queue.splice(
+          i < 0 ? s.queue.length : i,
+          0,
+          ...selected.map((t) => ({
+            ...t,
+            qid: uid(),
+            num: driver ? 0 : p.num,
+            playlist: op === 'addPlaylist',
+          })),
+        )
+        if (!s.now) next()
       } else if (['pause', 'skip', 'finished'].includes(op)) {
         guard(s.now && s.now.qid === b.qid && (driver || s.now.num === p.num))
         if (op === 'pause') s.paused = !s.paused
@@ -230,7 +263,8 @@ async function serve(req, env) {
       driver,
       joined,
       num: p?.num,
-      songs,playlists,
+      songs,
+      playlists,
       ...(driver || joined
         ? {
             epoch: s.epoch,

@@ -106,7 +106,7 @@ async function send(op, extra = {}) {
               `<div class="track"><b>${esc(x.title)}<br>${esc(x.artist)}</b>${btn(data.now ? 'Queue' : 'Play', 'add', x.id)}</div>`,
           )
           .join('') || 'No matches'
-    if (op === 'add') {
+    if (op === 'add' || op === 'addPlaylist') {
       $('results').innerHTML = ''
       $('term').value = ''
       $('player').scrollIntoView()
@@ -119,9 +119,73 @@ async function send(op, extra = {}) {
     busy = false
   }
 }
+function liveMusic(input, results, render) {
+  let timer,
+    version = 0
+  function update(immediate = false) {
+    const term = input.value.trim(),
+      v = ++version
+    clearTimeout(timer)
+    results.replaceChildren()
+    if (term.length < 2) return
+    timer = setTimeout(
+      async () => {
+        try {
+          const r = await rideCall('catalog', { term })
+          if (v !== version || input.value.trim() !== term) return
+          render(r)
+          if (!results.children.length) results.textContent = 'No matches'
+        } catch (e) {
+          if (v === version) results.textContent = e.message
+        }
+      },
+      immediate ? 0 : 260,
+    )
+  }
+  input.addEventListener('input', () => update())
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      update(true)
+    }
+  })
+  return () => update(true)
+}
+const findMusic = liveMusic($('term'), $('results'), ({ songs, playlists }) => {
+  if (!(s.driver || s.joined)) return
+  const section = (name, list, op) =>
+    list.length
+      ? '<h3>' +
+        name +
+        '</h3>' +
+        list
+          .map(
+            (x) =>
+              '<div class="track"><b>' +
+              esc(x.title) +
+              '<br>' +
+              esc(x.artist) +
+              '</b>' +
+              btn(
+                op === 'addPlaylist'
+                  ? 'Add playlist'
+                  : s.now
+                    ? 'Queue'
+                    : 'Play',
+                op,
+                x.id,
+              ) +
+              '</div>',
+          )
+          .join('')
+      : ''
+  $('results').innerHTML =
+    section('Apple Music playlists', playlists, 'addPlaylist') +
+    section('Songs', songs, 'add')
+})
 $('search').onsubmit = (e) => {
   e.preventDefault()
-  send('search', { term: $('term').value })
+  findMusic()
 }
 document.onclick = (e) => {
   const b = e.target.closest('[data-op]')
