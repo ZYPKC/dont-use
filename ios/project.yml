@@ -20,7 +20,7 @@ targets:
         UIBackgroundModes: [audio]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.zypkc.driver
+        PRODUCT_BUNDLE_IDENTIFIER: com.zypkcr-d.driver
         SWIFT_VERSION: "5.0"
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"

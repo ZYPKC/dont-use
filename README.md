@@ -22,7 +22,7 @@ From a fresh checkout use Node 24 LTS, npm ci, npm test and npm start. Run npm r
 
 ## iPhone Ad Hoc project
 
-On a Mac with Xcode and XcodeGen, use the registered bundle identifier for the driver app. Enable MusicKit for that identifier, sign in to the correct developer team and register the target phone. From ios run TEAM_ID=your_team BUNDLE_ID=your_identifier bash export.sh. Review automatic signing before running. The script uses Xcode release-testing export and writes to ios/build/AdHoc. It does not upload to the App Store. See [Apple Ad Hoc provisioning](https://developer.apple.com/help/account/provisioning-profiles/create-an-ad-hoc-provisioning-profile/).
+The driver app and Ad Hoc export use `com.zypkcr-d.driver` from `ios/project.yml`. On a Mac with Xcode and XcodeGen, check that your team has MusicKit enabled for that identifier and that the target phone is registered. Review automatic signing before running `TEAM_ID=your_team bash export.sh` from the `ios` folder. The script uses Xcode release-testing export and writes to ios/build/AdHoc. It does not upload to the App Store. See [Apple Ad Hoc provisioning](https://developer.apple.com/help/account/provisioning-profiles/create-an-ad-hoc-provisioning-profile/).
 
 The SwiftUI client hosts the driver screen and bridges Apple Music playback and foreground GPS. Use the trusted private test server address for the prototype. Test local transport restrictions, permissions, audio session handoff, long-running use, music authorization, queue completion and CarPlay on the device. Apple signing, device testing, icons, reliable background behavior and a downloadable signed IPA are unfinished.
 
