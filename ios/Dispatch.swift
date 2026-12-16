@@ -19,15 +19,21 @@ struct PassengerMessage: Decodable {
     let text: String
     let time: Double
 }
+struct PendingRefund: Decodable { let cents: Int }
 struct Pickup: Decodable, Identifiable {
     let id, name, from, to, phone, email, status: String
     let count, minutes, fare, tip: Int
     let paid: Bool
     let cash,deferred,direct: Bool?
+    let captured, refunded: Int?
+    let refundStatus: String?
+    let refundRequest: PendingRefund?
+    let cashReceived: Double?
+    var refundable: Int { (captured ?? (fare + tip)) - (refunded ?? 0) }
     let paymentURL:String?
     let series: String?
     let legCount: Int?
-    var payment: String {direct == true && !paid ? "Collect at pickup" : cash == true ? (paid ? "Cash received":"Cash due") : paid ? "Paid" : deferred == true ? "Due on pickup day":"Unpaid"}
+    var payment: String { refunded != nil ? (refundable == 0 ? "Full refund" : "Partial refund") : direct == true && !paid ? "Collect at pickup" : cash == true ? (paid ? "Cash received":"Cash due") : paid ? "Paid" : deferred == true ? "Due on pickup day":"Unpaid"}
     var approval: String {cash == true ? "Approve for cash" : series != nil ? "Approve series · first charge "+amount : "Approve and charge "+amount}
     let time: Double
     let stops: [String]
@@ -192,7 +198,7 @@ final class DispatchStore: NSObject, ObservableObject {
             if op=="gps" || op=="due" {return}
             if contactRequest {
                 contacts=try JSONDecoder().decode(ContactList.self,from:data).contacts
-            } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout"].contains(op) {
+            } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout","refund"].contains(op) {
                 trips=try JSONDecoder().decode(TripList.self,from:data).trips.sorted{$0.time<$1.time}
                 if op=="status" || op=="cancel" {locator.stopUpdatingLocation()}
             } else {

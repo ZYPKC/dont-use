@@ -105,6 +105,18 @@
           <button id="saveAccount">Create account</button>
         </form>
         <section id="signed" hidden>
+          <h3>Payment methods</h3>
+          <div id="myCards"></div>
+          <details id="cardEditor">
+            <summary>Add a card</summary>
+            <div id="newCard" class="cardInput"></div>
+            <label class="authorize"
+              ><input id="storeCard" type="checkbox" />Save this card with
+              Stripe for future rides I authorize.</label
+            >
+            <button type="button" id="saveCard">Save card</button>
+          </details>
+          <p id="cardMessage" role="status"></p>
           <p>
             Save this private code to sign in on another device. Anyone with it
             can access your rides.
@@ -117,7 +129,9 @@
         <button id="close" class="quiet">Close</button>
         <h2>Schedule a ride</h2>
         <p>Enter your route to see your total.</p>
+        <div id="payHeader"><strong>ZYP<span>KC</span></strong><span>Ride checkout</span><button id="editRide" type="button">Edit ride</button></div>
         <form id="booking">
+          <div id="tripInputs">
           <label
             >First and last name<input
               name="name"
@@ -194,6 +208,7 @@
               step=".01"
               name="custom"
           /></label>
+          </div>
           <div id="routePanel" hidden>
             <div
               id="fareMap"
@@ -211,6 +226,9 @@
             </button>
           </section>
           <div id="consent" hidden>
+            <label id="savedLabel" hidden
+              >Payment method<select id="savedCard"></select
+            ></label>
             <div id="cardFields">
               <label
                 >Card number
@@ -224,14 +242,13 @@
                   >Security code
                   <div class="cardInput" id="cardCvc"></div
                 ></label>
-              </div>
               <label
-                >Billing ZIP code<input
+                >ZIP code<input
                   id="billingZip"
                   autocomplete="billing postal-code"
                   inputmode="numeric"
                   maxlength="10"
-              /></label>
+              /></label></div>
             </div>
             <details>
               <summary>Booking and cancellation policy</summary>
@@ -255,6 +272,7 @@
               ></span
             ></label>
           </div>
+          <div id="walletButtons" hidden></div>
           <p id="checkoutError" role="alert"></p>
           <button id="submit">Get fare</button>
         </form>

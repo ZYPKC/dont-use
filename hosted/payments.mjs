@@ -29,7 +29,14 @@ async function stripe(env, path, params, idem) {
       'Stripe could not confirm this transaction. Check payment status before retrying.',
     )
   }
-  guard(result.livemode === true, 'Payment mode mismatch')
+  // Refund objects omit livemode. Bind them to the verified payment instead.
+  if (
+    path === 'refunds' &&
+    result.object === 'refund' &&
+    result.livemode === undefined
+  ) {
+    guard(result.payment_intent === params.payment_intent, 'Refund mismatch.')
+  } else guard(result.livemode === true, 'Payment mode mismatch')
   return result
 }
 async function checkout(env, t) {
@@ -119,6 +126,7 @@ async function collect(env, t, write) {
       {
         amount,
         currency: 'usd',
+        capture_method: 'manual',
         customer: bill.customer,
         payment_method: bill.method,
         'payment_method_types[0]': 'card',
@@ -151,33 +159,93 @@ async function collect(env, t, write) {
       t.id + '-confirm',
     )
   }
+  if (paid.status === 'requires_capture') {
+    guard(
+      paid.id === bill.intent &&
+        paid.amount_capturable === amount &&
+        paid.currency === 'usd' &&
+        paid.customer === bill.customer &&
+        paid.metadata?.ride === t.id,
+      'Authorization mismatch. Review payment.',
+    )
+    paid = await stripe(
+      env,
+      'payment_intents/' + encodeURIComponent(bill.intent) + '/capture',
+      { amount_to_capture: amount },
+      t.id + '-capture',
+    )
+  }
   guard(
-    paid.status === 'succeeded' && paid.amount_received === amount,
+    paid.id === bill.intent &&
+      paid.status === 'succeeded' &&
+      paid.amount_received === amount,
     'Card authorization required. The ride cannot start.',
   )
+  t.captured = amount
   t.paid = true
 }
-async function refundRide(env, t, driver) {
-  const refund =
-    driver || t.time - Date.now() >= 86400000 ? t.fare + t.tip : t.tip
-  if (refund > 0) {
-    const result = await stripe(
-      env,
-      'refunds',
-      {
-        payment_intent: t.billing.intent,
-        amount: refund,
-        'metadata[ride]': t.id,
-      },
-      t.id + '-cancel',
-    )
-    guard(
-      ['succeeded', 'pending'].includes(result.status),
-      'Refund needs review.',
-    )
-    t.refunded = refund
-    t.refundStatus = result.status
+async function refundCard(env, t, cents, base, write) {
+  guard(t.paid && !t.cashReceived && t.billing?.intent, 'No card payment.')
+  const prior = t.refunded || 0
+  guard(
+    Number.isSafeInteger(cents) &&
+      cents > 0 &&
+      base === prior &&
+      cents <= (t.captured ?? t.fare + t.tip) - prior,
+    'Check the remaining refundable amount.',
+  )
+  const payment = await stripe(
+    env,
+    'payment_intents/' + encodeURIComponent(t.billing.intent),
+  )
+  guard(
+    payment.id === t.billing.intent &&
+      payment.status === 'succeeded' &&
+      payment.amount_received === (t.captured ?? t.fare + t.tip) &&
+      payment.currency === 'usd' &&
+      payment.metadata?.ride === t.id,
+    'Check the original payment.',
+  )
+  if (!t.refundRequest) {
+    t.refundRequest = { cents, base }
+    await write()
   }
+  guard(
+    t.refundRequest.cents === cents && t.refundRequest.base === base,
+    'Resume the previous refund first.',
+  )
+  const result = await stripe(
+    env,
+    'refunds',
+    {
+      payment_intent: t.billing.intent,
+      amount: cents,
+      'metadata[ride]': t.id,
+    },
+    t.id + '-refund-' + base + '-' + cents,
+  )
+  guard(
+    result.id &&
+      result.payment_intent === t.billing.intent &&
+      result.amount === cents &&
+      ['succeeded', 'pending'].includes(result.status),
+    'Refund needs review in Stripe.',
+  )
+  t.refunded = prior + cents
+  t.refundStatus = result.status
+  ;(t.refunds ??= []).push({
+    id: result.id,
+    cents,
+    status: result.status,
+    time: Date.now(),
+  })
+  delete t.refundRequest
+}
+async function refundRide(env, t, free, write) {
+  t.captured ??= t.fare + t.tip
+  const prior = t.refunded || 0
+  const remaining = (free ? t.captured : t.tip) - prior
+  if (remaining > 0) await refundCard(env, t, remaining, prior, write)
 }
 async function createPickupPayment(env, t) {
   const payment = await stripe(
@@ -216,6 +284,7 @@ async function reconcilePickup(env, t, cancel = false) {
       )
     if (payment.status === 'succeeded') {
       guard(payment.amount_received === t.fare, 'Payment incomplete.')
+      t.captured = t.fare
       t.paid = true
       delete t.paymentURL
     } else if (payment.status === 'canceled') {
@@ -252,6 +321,7 @@ async function reconcilePickup(env, t, cancel = false) {
       'Payment processing. Check again before departure.',
     )
     t.billing.intent = s.payment_intent
+    t.captured = t.fare
     t.paid = true
     delete t.paymentURL
   } else
@@ -259,4 +329,108 @@ async function reconcilePickup(env, t, cancel = false) {
       !cancel && s.status === 'open',
       'Refresh the payment before continuing.',
     )
+}
+async function cardAccount(env, owner, b) {
+  const db = env.DB
+  const user = JSON.parse(
+    (
+      await db
+        .prepare('SELECT body FROM profiles WHERE id=?')
+        .bind(owner)
+        .first()
+    )?.body || 'null',
+  )
+  guard(user && !user.blocked, 'Sign in to manage cards.')
+  const key = 'cards:' + owner
+  const prior = (
+    await db.prepare('SELECT body FROM profiles WHERE id=?').bind(key).first()
+  )?.body
+  const cards = JSON.parse(prior || '[]')
+  const selected = cards.find((c) => c.id === b.card)
+  const view = () =>
+    answer({
+      cards: cards.map(({ id, brand, last4, exp }) => ({
+        id,
+        brand,
+        last4,
+        exp,
+      })),
+    })
+  if (b.op === 'cards') return view()
+  if (b.op === 'request') {
+    guard(selected, 'Select a current card.')
+    return { customer: selected.customer, method: selected.method, saved: true }
+  }
+  if (b.op === 'addCard') {
+    guard(
+      cards.length < 10 && b.consent === true,
+      'Confirm card storage. Limit 10 cards.',
+    )
+    const nonce = uid()
+    const setup = await stripe(
+      env,
+      'setup_intents',
+      {
+        'payment_method_types[0]': 'card',
+        usage: 'off_session',
+        'metadata[account]': owner,
+        'metadata[nonce]': nonce,
+      },
+      nonce + '-add',
+    )
+    return answer({ secret: setup.client_secret, setup: setup.id })
+  }
+  if (b.op === 'saveCard') {
+    guard(/^seti_[A-Za-z0-9]+$/.test(b.setup))
+    const setup = await stripe(
+      env,
+      'setup_intents/' + b.setup + '?expand[]=payment_method',
+    )
+    const method = setup.payment_method
+    guard(
+      setup.status === 'succeeded' &&
+        setup.usage === 'off_session' &&
+        setup.metadata?.account === owner &&
+        method?.type === 'card' &&
+        method.card?.last4,
+      'Verify your card first.',
+    )
+    if (cards.some((c) => c.method === method.id)) return view()
+    guard(cards.length < 10)
+    const customer = await stripe(
+      env,
+      'customers',
+      {
+        payment_method: method.id,
+        'metadata[account]': owner,
+      },
+      b.setup + '-account',
+    )
+    const c = method.card
+    cards.push({
+      id: uid(),
+      customer: customer.id,
+      method: method.id,
+      brand: c.brand,
+      last4: c.last4,
+      exp: c.exp_month + '/' + c.exp_year,
+      consent: setup.created,
+    })
+  } else {
+    guard(selected)
+    cards.splice(cards.indexOf(selected), 1)
+    if (b.op === 'defaultCard') cards.unshift(selected)
+    else guard(b.op === 'removeCard')
+  }
+  const saved = prior
+    ? await db
+        .prepare('UPDATE profiles SET body=? WHERE id=? AND body=?')
+        .bind(JSON.stringify(cards), key, prior)
+        .run()
+    : await db
+        .prepare('INSERT OR IGNORE INTO profiles VALUES (?,?)')
+        .bind(key, JSON.stringify(cards))
+        .run()
+  guard(saved.meta.changes, 'Card list changed. Refresh and try again.')
+  return view()
 }

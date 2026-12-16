@@ -141,27 +141,35 @@ function billing(b, fields) {
     },
   }
 }
-async function submitBooking(b) {
-  const fields = await mountCard()
+async function submitBooking(b, wallet) {
+  const card = wallet ? '' : $('savedCard').value
+  const fields = card ? null : await mountCard()
   if (!setupAttempt?.verified) {
-    const details = billing(
-      { name: b.name, email: b.email, phone: b.phone },
-      fields,
-    )
+    const details =
+      card || wallet
+        ? null
+        : billing({ name: b.name, email: b.email, phone: b.phone }, fields)
     if (!setupAttempt)
       setupAttempt = await rideCall('request', {
         ...b,
+        card,
         total: amount,
         authorize: true,
       })
-    const result = await fields.stripe.confirmCardSetup(
-      setupAttempt.secret,
-      details,
-    )
-    if (result.error) throw Error(result.error.message)
-    if (result.setupIntent?.status !== 'succeeded')
-      throw Error('Your card still needs verification.')
-    setupAttempt.verified = true
+    if (!setupAttempt.verified) {
+      const result = wallet
+        ? await fields.stripe.confirmSetup({
+            elements: wallet,
+            clientSecret: setupAttempt.secret,
+            redirect: 'if_required',
+            confirmParams: { return_url: location.origin + '/book' },
+          })
+        : await fields.stripe.confirmCardSetup(setupAttempt.secret, details)
+      if (result.error) throw Error(result.error.message)
+      if (result.setupIntent?.status !== 'succeeded')
+        throw Error('Your card still needs verification.')
+      setupAttempt.verified = true
+    }
   }
   await rideCall('confirm', { trip: setupAttempt.trip })
   setupAttempt = null
@@ -169,7 +177,7 @@ async function submitBooking(b) {
   form.reset()
   form.oninput()
   form.elements.pickup.value = centralInput(nextSlot())
-  for (const k of ['cardNumber', 'cardExpiry', 'cardCvc']) fields[k].clear()
+  for (const k of ['cardNumber', 'cardExpiry', 'cardCvc']) fields?.[k].clear()
   $('dates').replaceChildren()
   $('stops').replaceChildren()
   if (riderProfile) showProfile(riderProfile)
@@ -187,7 +195,13 @@ async function payFare() {
   sheet.querySelector('h2').textContent = 'Pay for your ride'
   const submit = $('submit')
   const total = $('price')
-  const parts = [total, $('cardFields'), $('checkoutError'), submit]
+  const parts = [
+    total,
+    $('walletButtons'),
+    $('cardFields'),
+    $('checkoutError'),
+    submit,
+  ]
   sheet.replaceChildren(sheet.querySelector('h2'), ...parts)
   sheet.querySelector('h2').after(total)
   submit.textContent = 'Pay securely'
@@ -208,6 +222,9 @@ async function payFare() {
       sheet.append(success)
     }
     if (p.status === 'succeeded') return paid()
+    showWallet(fields.stripe, null, { secret, amount: p.amount, paid }).catch(
+      () => {},
+    )
     submit.textContent = 'Pay ' + usd(p.amount)
     submit.disabled = false
     submit.onclick = async () => {
@@ -234,3 +251,71 @@ async function payFare() {
 }
 if (location.pathname === '/pay')
   window.addEventListener('DOMContentLoaded', payFare)
+let express
+async function showWallet(stripe, booking, pickup) {
+  const box = $('walletButtons')
+  express?.destroy()
+  box.hidden = true
+  const version = revision
+  const elements = stripe.elements({
+    currency: 'usd',
+    paymentMethodTypes: ['card'],
+    ...(pickup
+      ? { mode: 'payment', amount: pickup.amount }
+      : { mode: 'setup', setupFutureUsage: 'off_session' }),
+  })
+  const button = (express = elements.create('expressCheckout', {
+    paymentMethods: {
+      link: 'never',
+      paypal: 'never',
+      amazonPay: 'never',
+      klarna: 'never',
+      applePay: 'auto',
+      googlePay: 'auto',
+    },
+    buttonHeight: 48,
+  }))
+  button.on('ready', ({ availablePaymentMethods: m }) => {
+    if (express === button && version === revision)
+      box.hidden = !(m?.applePay || m?.googlePay)
+  })
+  button.on('click', (event) => {
+    if (!pickup && !$('authorize').checked) {
+      showProblem('Check the payment authorization above first.')
+      event.reject?.()
+      return
+    }
+    event.resolve()
+  })
+  button.on('confirm', async (event) => {
+    const submit = $('submit')
+    if (submit.disabled || version !== revision || express !== button) return
+    submit.disabled = true
+    try {
+      const { error } = await elements.submit()
+      if (error) throw Error(error.message)
+      if (pickup) {
+        const result = await stripe.confirmPayment({
+          elements,
+          clientSecret: pickup.secret,
+          redirect: 'if_required',
+          confirmParams: { return_url: location.origin + '/pay' },
+        })
+        if (result.error) throw Error(result.error.message)
+        if (result.paymentIntent?.status !== 'succeeded')
+          throw Error('Check payment status with Brent.')
+        pickup.paid()
+      } else {
+        if (!$('authorize').checked || version !== revision)
+          throw Error('Review the fare again.')
+        await submitBooking(booking, elements)
+      }
+    } catch (e) {
+      event.paymentFailed?.({ reason: 'fail' })
+      showProblem(e.message)
+    } finally {
+      submit.disabled = false
+    }
+  })
+  button.mount(box)
+}

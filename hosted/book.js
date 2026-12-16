@@ -58,6 +58,7 @@ function renderTrips(trips) {
  ${!admin && ['on the way', 'arrived', 'riding'].includes(t.status) ? act('Locate Brent', t.id, 'gps') : ''}
  ${admin && target[t.status] ? act(t.status === 'arrived' ? 'Start ride' : target[t.status], t.id, target[t.status]) : ''}
  ${admin && t.status === 'charging' ? act('Check charge', t.id, 'approved') : ''}
+ ${admin && t.paid && !t.cashReceived && (t.captured ?? t.fare + t.tip) > (t.refunded || 0) ? act('Refund card', t.id, 'refund') : ''}
  ${t.refunded ? '<p>Refund ' + usd(t.refunded) + ' · ' + esc(t.refundStatus) + '</p>' : ''}
  ${['pending', 'approved'].includes(t.status) ? act('Cancel', t.id, 'cancel') : ''}${act('Message', t.id, 'message')}</div>
  ${t.messages.map((m) => `<p>${m.driver ? 'Brent' : 'Rider'} · ${esc(m.text)}</p>`).join('')}</article>`,
@@ -83,6 +84,31 @@ tripList.onclick = async (e) => {
           point.lon +
           '&q=Brent',
       )
+      return
+    }
+    if (action === 'refund') {
+      const base = t.refunded || 0
+      const remaining = (t.captured ?? t.fare + t.tip) - base
+      const dollars = t.refundRequest
+        ? String(t.refundRequest.cents / 100)
+        : prompt(
+            'Refund amount in dollars · ' + usd(remaining) + ' available',
+            (remaining / 100).toFixed(2),
+          )
+      if (dollars === null) return
+      const cents = Math.round(Number(dollars) * 100)
+      if (!/^\d+(\.\d{1,2})?$/.test(dollars) || cents < 1 || cents > remaining)
+        return alert('Check the refund amount.')
+      if (
+        confirm(
+          'Refund ' +
+            usd(cents) +
+            ' to the original card for ' +
+            t.name +
+            '? This keeps the ride on your schedule.',
+        )
+      )
+        await rideCall('refund', { trip, cents, base })
       return
     }
     if (action === 'cash') {
@@ -185,12 +211,19 @@ $('useTime').onclick = () => {
   form.oninput()
   form.requestSubmit()
 }
+$('editRide').onclick = () => {
+  if ($('submit').disabled) return
+  form.oninput()
+  sheet.scrollTop = 0
+}
 form.oninput = (e) => {
   if (e?.target?.closest('#consent')) return
+  sheet.classList.remove('checkingOut')
   $('routePanel').hidden = true
   $('customLabel').hidden = form.elements.tip.value !== 'custom'
   $('checkoutError').textContent = ''
   setupAttempt = null
+  $('walletButtons').hidden = true
   revision++
   $('timeHelp').hidden = true
 
@@ -244,6 +277,7 @@ form.onsubmit = async (e) => {
       if (captured !== revision) return
       amount = q.total
       $('quote').textContent = ''
+      sheet.classList.toggle('checkingOut', !q.tooSoon)
       showRoute(q, captured)
       if (q.tooSoon) {
         amount = undefined
@@ -266,9 +300,11 @@ form.onsubmit = async (e) => {
               usd(amount) +
               ' when Brent approves this ride.'
       $('consent').hidden = false
-      $('routePanel').scrollIntoView({ block: 'start' })
+      sheet.scrollTop = 0
       submit.textContent = 'Request Ride'
-      mountCard().catch((e) => showProblem(e.message))
+      mountCard()
+        .then(({ stripe }) => showWallet(stripe, b).catch(() => {}))
+        .catch((e) => showProblem(e.message))
     } else {
       if (!$('authorize').checked) {
         showProblem('Check the authorization box to request this ride.')
@@ -288,6 +324,7 @@ form.onsubmit = async (e) => {
       }
     }
   } catch (e) {
+    sheet.classList.remove('checkingOut')
     $('quote').textContent = e.message
     $('quote').scrollIntoView({ block: 'center' })
     $('authorize').checked = false

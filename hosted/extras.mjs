@@ -179,7 +179,8 @@ async function gps(db, driver, me, b) {
   })
 }
 async function finalizeSetup(env, t, owner, old) {
-  await confirmSetup(env, t)
+  if (t.billing.saved) t.status = 'pending'
+  else await confirmSetup(env, t)
   const extra = t.extra || []
   delete t.extra
   const stmts = [

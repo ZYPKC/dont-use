@@ -31,6 +31,7 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
     db.exec(fs.readFileSync('hosted/drizzle/0002.sql', 'utf8'))
     db.exec(fs.readFileSync('hosted/drizzle/0003.sql', 'utf8'))
     DB.batch = (stmts) => stmts.map((x) => x.run())
+    let cardOwner
     let ride,
       pi,
       charges = 0,
@@ -47,10 +48,16 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
         })
       if (p === '/v1/customers') return ok({ id: 'cus_1' })
       if (p === '/v1/setup_intents') {
+        cardOwner = data['metadata[account]']
         ride = data['metadata[ride]']
         assert.equal(data.usage, 'off_session')
         return ok({ id: 'seti_1', client_secret: 'test' })
       }
+      if (p === '/v1/setup_intents/seti_1' && cardOwner)
+        return ok({
+          status:'succeeded', usage:'off_session', metadata:{account:cardOwner},
+          payment_method:{type:'card',id:'pm_1',card:{brand:'visa',last4:'4242',exp_month:12,exp_year:2030}}
+        })
       if (p === '/v1/setup_intents/seti_1')
         return ok({
           status: 'succeeded',
@@ -78,12 +85,25 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
             { error: { type: 'card_error' } },
             { status: 402 },
           )
-        return ok({ status: 'succeeded', amount_received: pi.amount })
+        pi.status = 'requires_capture'
+        return ok({ ...pi, amount_capturable: pi.amount })
+      }
+      if (p === '/v1/payment_intents/pi_1/capture') {
+        assert.equal(+data.amount_to_capture, pi.amount)
+        pi.status = 'succeeded'
+        pi.amount_received = pi.amount
+        return ok(pi)
       }
       if (p === '/v1/refunds') {
         refunds++
-        assert.equal(+data.amount, 1680)
-        return ok({ status: 'succeeded' })
+        assert.equal(+data.amount, refunds === 1 ? 200 : 1480)
+        return Response.json({
+          object: 'refund',
+          id: 're_' + refunds,
+          payment_intent: 'pi_1',
+          amount: +data.amount,
+          status: 'succeeded',
+        })
       }
       throw Error(p)
     }
@@ -124,6 +144,15 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       assert.equal(visitor.joined, false)
       assert.ok((await call('join')).error)
       assert.deepEqual((await call('state', true)).people, [])
+      await call('saveProfile',false,{name:'Test Person',phone:'8165550100',email:'test@example.com'})
+      assert.ok((await call('addCard')).error)
+      const setup = await call('addCard',false,{consent:true})
+      const list = await call('saveCard',false,{setup:setup.setup})
+      assert.equal(list.cards[0].last4,'4242')
+      assert.equal(list.cards[0].method,undefined)
+      assert.ok((await call('cards',true)).error)
+      const removed = await call('removeCard',false,{card:list.cards[0].id})
+      assert.equal(removed.cards.length,0)
       const join = { epoch: visitor.joinEpoch, intent: 'joinMusic' }
       assert.equal((await call('join', false, join)).joined, true)
       await call('join', false, join)
@@ -284,8 +313,15 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
     await call('status', true, { status: 'approved' })
     assert.equal(charges, 1)
     if (!decline) {
-      await call('cancel')
-      await call('cancel')
+      const part = { cents: 200, base: 0 }
+      assert.ok((await call('refund', false, part)).error)
+      assert.ok((await call('refund', true, { cents: 2000, base: 0 })).error)
+      const updated = await call('refund', true, part)
+      assert.equal(updated.trips[0].refunded, 200)
+      assert.ok((await call('refund', true, part)).error)
       assert.equal(refunds, 1)
+      await call('cancel')
+      await call('cancel')
+      assert.equal(refunds, 2)
     }
   })

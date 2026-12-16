@@ -26,6 +26,9 @@ function showProfile(p) {
   displaySongs()
   $('playOption').hidden = !chosenSongs.length
   $('signed').hidden = false
+  rideCall('cards')
+    .then(renderCards)
+    .catch((e) => ($('cardMessage').textContent = e.message))
   $('account').textContent = 'My account · ' + p.name.split(' ')[0]
   $('saveAccount').textContent = 'Save changes'
 }
@@ -171,4 +174,105 @@ if (!admin && location.pathname === '/book' && location.hash.length > 1) {
     }
     history.replaceState(null, '', '/book')
   } catch {}
+}
+function renderCards({ cards }) {
+  const box = $('myCards'),
+    select = $('savedCard')
+  box.replaceChildren()
+  select.replaceChildren()
+  cards.forEach((card, index) => {
+    const title =
+      card.brand.toUpperCase() +
+      ' •••• ' +
+      card.last4 +
+      ' · ' +
+      card.exp +
+      (index ? '' : ' · Default')
+    select.add(new Option(title, card.id))
+    const row = document.createElement('article')
+    row.className = 'card'
+    row.textContent = title
+    const buttons = document.createElement('div')
+    buttons.className = 'row'
+    for (const op of index ? ['defaultCard', 'removeCard'] : ['removeCard']) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'quiet'
+      button.textContent = op === 'removeCard' ? 'Remove' : 'Make default'
+      button.onclick = async () => {
+        if (
+          op === 'removeCard' &&
+          !confirm(
+            'Remove this card from future choices? Existing bookings keep their payment method.',
+          )
+        )
+          return
+        button.disabled = true
+        try {
+          renderCards(await rideCall(op, { card: card.id }))
+        } catch (e) {
+          $('cardMessage').textContent = e.message
+          button.disabled = false
+        }
+      }
+      buttons.append(button)
+    }
+    row.append(buttons)
+    box.append(row)
+  })
+  select.add(new Option('Use a new card', ''))
+  $('savedLabel').hidden = !cards.length
+  select.onchange()
+}
+$('savedCard').onchange = () => {
+  $('cardFields').hidden = Boolean($('savedCard').value)
+  $('authorize').checked = false
+  setupAttempt = null
+}
+let accountCard
+$('cardEditor').ontoggle = async () => {
+  if (!$('cardEditor').open || accountCard) return
+  try {
+    const { stripe } = await mountCard()
+    accountCard = stripe
+      .elements()
+      .create('card', {
+        disableLink: true,
+        style: { base: { color: '#fff', fontSize: '16px' } },
+      })
+    accountCard.mount('#newCard')
+  } catch (e) {
+    $('cardMessage').textContent = e.message
+  }
+}
+let pendingCard
+$('saveCard').onclick = async () => {
+  const msg = $('cardMessage')
+  if (!accountCard || !$('storeCard').checked) {
+    msg.textContent = 'Enter the card and confirm storage.'
+    return
+  }
+  $('saveCard').disabled = true
+  try {
+    const { stripe } = await mountCard()
+    msg.textContent = 'Verifying card…'
+    if (!pendingCard) {
+      const setup = await rideCall('addCard', { consent: true })
+      const result = await stripe.confirmCardSetup(setup.secret, {
+        payment_method: { card: accountCard },
+      })
+      if (result.error) throw Error(result.error.message)
+      pendingCard = setup.setup
+    }
+    renderCards(await rideCall('saveCard', { setup: pendingCard }))
+    pendingCard = null
+    accountCard.clear()
+    $('storeCard').checked = false
+    $('cardEditor').open = false
+    msg.textContent = 'Card saved.'
+  } catch (e) {
+    msg.textContent = e.message
+  } finally {
+    $('saveCard').disabled = false
+  }
 }

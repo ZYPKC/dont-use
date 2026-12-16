@@ -16,6 +16,54 @@ extension View {
             .tint(Color.brandGold)
     }
 }
+struct RefundPanel: View {
+    let trip: Pickup
+    @ObservedObject var store: DispatchStore
+    @State private var amount = ""
+    @State private var confirming = false
+    @State private var requested = 0
+    @State private var base = 0
+    private func money(_ cents:Int) -> String {
+        String(format:"$%.2f",Double(cents)/100)
+    }
+    private var cents: Int {
+        if let pending = trip.refundRequest { return pending.cents }
+        let value = amount.replacingOccurrences(of:",",with:".")
+        guard value.range(of:"^[0-9]{1,7}([.][0-9]{1,2})?$", options:.regularExpression) != nil,
+              let number = Double(value) else {return 0}
+        return Int((number * 100).rounded())
+    }
+    var body: some View {
+        Section("Card payment") {
+            if let total = trip.refunded {
+                LabeledContent("Refunds",value:money(total))
+                Text(trip.refundStatus ?? "").font(.caption)
+            }
+            if trip.refundable > 0 {
+                LabeledContent("Available to refund",value:money(trip.refundable))
+                if trip.refundRequest == nil {
+                    TextField("Partial refund in dollars",text:$amount).keyboardType(.decimalPad)
+                    Button("Refund remaining balance") { review(trip.refundable) }
+                }
+                Button(trip.refundRequest == nil ? "Review partial refund" : "Resume refund") { review(cents) }
+                    .disabled(cents <= 0 || cents > trip.refundable)
+            }
+        }
+        .confirmationDialog("Refund "+money(requested)+" to the original card?",isPresented:$confirming,titleVisibility:.visible) {
+            Button("Issue refund",role:.destructive) {
+                Task {
+                    await store.call("refund",["trip":trip.id,"cents":requested,"base":base])
+                    amount = ""
+                }
+            }
+        } message: { Text("The ride stays on the schedule.") }
+    }
+    private func review(_ value:Int) {
+        base = trip.refunded ?? 0
+        requested = value
+        confirming = true
+    }
+}
 @main
 struct ZYPKCApp: App {
     @StateObject var store=DispatchStore()
@@ -415,6 +463,9 @@ struct TripScreen: View {
                     request.destination=target
                     request.transportType = .automobile
                     route=try? await MKDirections(request:request).calculate().routes.first
+                }
+                if t.paid && t.cashReceived == nil && t.status != "refunding" {
+                    RefundPanel(trip:t,store:store)
                 }
                 if t.direct == true && !t.paid && ["approved","on the way","arrived"].contains(t.status){
                     Section("Collect at pickup"){

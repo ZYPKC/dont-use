@@ -380,7 +380,10 @@ async function bookings(env, me, driver, b) {
       trip.series = trip.id
       trip.legCount = legs.length
     }
-    const result = await checkout(env, trip)
+    if (b.card) trip.billing = await cardAccount(env, me, b)
+    const result = b.card
+      ? { trip: trip.id, verified: true }
+      : await checkout(env, trip)
     await db
       .prepare('INSERT INTO trips VALUES (?,?,?,?)')
       .bind(trip.id, me, time, JSON.stringify(trip))
@@ -428,6 +431,16 @@ async function bookings(env, me, driver, b) {
     guard(saved.meta.changes, 'Ride changed. Refresh and try again.')
     original = body
   }
+  if (b.op === 'refund') {
+    guard(driver && t.status !== 'refunding', 'Driver access required.')
+    await refundCard(env, t, b.cents, b.base, write)
+    await write()
+    return jsonReply(await list())
+  }
+  guard(
+    !t.refundRequest || (t.status === 'refunding' && b.op === 'cancel'),
+    'Finish the pending refund first.',
+  )
   if (b.op === 'abandon') {
     guard(!driver && t.status === 'setup')
     const session = t.billing.setup
@@ -588,7 +601,7 @@ async function bookings(env, me, driver, b) {
         t.cancelFree = driver || !late
         await write()
       }
-      await refundRide(env, t, t.cancelFree)
+      await refundRide(env, t, t.cancelFree, write)
     }
     t.status = 'canceled'
     t.tip = 0

@@ -169,6 +169,12 @@ async function serve(req, env) {
     return runDue(env)
   }
   if (op === 'gps') return gps(db, driver, me, b)
+  if (
+    ['cards', 'addCard', 'saveCard', 'defaultCard', 'removeCard'].includes(op)
+  ) {
+    guard(!driver)
+    return cardAccount(env, me, b)
+  }
   if (op === 'profile' || op === 'saveProfile') {
     guard(!driver)
     return profile(db, me, { ...b, env })
@@ -191,6 +197,7 @@ async function serve(req, env) {
       'request',
       'estimate',
       'scheduleRide',
+      'refund',
       'pickupCheckout',
       'checkPayment',
       'message',
