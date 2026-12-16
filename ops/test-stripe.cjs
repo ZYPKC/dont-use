@@ -84,7 +84,19 @@ async function run(decline) {
     'Capture $20.00, partial $3.75, remaining $16.25 and retry checks passed',
   )
 }
-run(false)
+async function verifySandbox() {
+  const response = await fetch('https://api.stripe.com/v1/account', {
+    headers: { Authorization: 'Bearer ' + key },
+    redirect: 'error',
+  })
+  if (!response.ok) throw Error('Stripe could not verify the sandbox key.')
+  const account = await response.json()
+  if (account.settings?.dashboard?.display_name?.trim().toLowerCase() !== 'zypkc sb test')
+    throw Error('Wrong sandbox. No payment tests started.')
+  console.log('Verified zypkc sb test')
+}
+verifySandbox()
+  .then(() => run(false))
   .then(() => run(true))
   .catch((e) => {
     console.error(
