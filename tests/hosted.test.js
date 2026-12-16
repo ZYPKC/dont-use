@@ -69,7 +69,7 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
           amount: +data.amount,
           customer: data.customer,
           currency: 'usd',
-          metadata: { ride },
+          metadata: { ride: data['metadata[ride]'] },
           status: 'requires_confirmation',
         }
         return ok(pi)
@@ -96,7 +96,8 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       .map((n) => fs.readFileSync('hosted/' + n + '.mjs', 'utf8'))
       .join('\n')
       .replace('export default {', 'return {')
-    const app = Function('fetch', code)(mock)
+    let clock = Date.parse('2027-01-02T18:00:00Z')
+    const app = Function('fetch', 'Date', code)(mock, { now: () => clock })
     const env = {
       DB,
       STRIPE_SECRET: 'fake',
@@ -127,7 +128,7 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       email: 'test@example.org',
       from: 'first',
       to: 'last',
-      time: Date.now() + 172800000,
+      time: clock + 172800000,
       count: 1,
       tip: 20,
     }
@@ -174,10 +175,30 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       assert.equal(t.from, 'last')
       assert.equal(t.deferred, true)
       assert.equal((await call('due', true)).done, 0)
+      clock = Date.parse('2027-01-05T05:59:59Z')
+      assert.equal((await call('due', true)).done, 0)
+      clock += 1000
+      assert.equal((await call('due', true)).done, 1)
+      assert.equal((await call('due', true)).done, 0)
+      assert.equal(charges, 2)
       return
     }
     if (mode === 'cash') {
       assert.equal(t.status, 'approved', result.error)
+      assert.ok((await call('gps', true, { lat: 39, lon: -94 })).error)
+      assert.ok((await call('rate', false, { cents: 100 })).error)
+      assert.ok((await call('rate', true, { cents: 3200 })).trips)
+      assert.equal(
+        (
+          await call('estimate', false, {
+            ...args,
+            time: args.time + 86400000,
+            from: args.to,
+            to: args.from,
+          })
+        ).fare,
+        3200,
+      )
       assert.equal(charges, 0)
       for (const status of ['on the way', 'arrived'])
         assert.ok((await call('status', true, { status })).trips)
@@ -187,6 +208,10 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       assert.ok((await call('cash', true)).error)
       assert.ok((await call('status', true, { status: 'riding' })).trips)
       assert.equal(charges, 0)
+      assert.ok((await call('gps', true, { lat: 39, lon: -94 })).ok)
+      assert.equal((await call('gps')).point.lat, 39)
+      assert.ok((await call('status', true, { status: 'completed' })).trips)
+      assert.ok((await call('gps')).error)
       return
     }
     assert.equal(t.paid, !decline, result.error)
