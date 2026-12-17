@@ -33,9 +33,45 @@ async function smsStatus(env) {
   )
   return item?.campaign_status || 'UNAVAILABLE'
 }
+async function scheduledConsent(db, t) {
+  if (!t.direct || t.walkUp || !t.email?.trim() || !t.phone) return null
+  const rows = (
+    await db
+      .prepare(
+        "SELECT id,body FROM profiles WHERE length(id)=64 AND id NOT GLOB '*[^0-9a-f]*' AND CASE WHEN json_valid(body) THEN substr(json_extract(body,'$.phone'),-10)=? ELSE 0 END LIMIT 2",
+      )
+      .bind(t.phone.slice(-10))
+      .all()
+  ).results
+  if (rows.length !== 1) return null
+  const profile = JSON.parse(rows[0].body)
+  const choice = profile.smsConsent
+  const normalize = (s) =>
+    String(s || '')
+      .trim()
+      .toLowerCase()
+  if (
+    normalize(profile.name) !== normalize(t.name) ||
+    normalize(profile.email) !== normalize(t.email) ||
+    choice?.optedIn !== true ||
+    choice.disclosure !== 'account-sms-v1' ||
+    choice.number !== '+1' + t.phone.slice(-10)
+  )
+    return null
+  return { ...choice, account: rows[0].id }
+}
+async function currentConsent(db, t) {
+  if (!t.direct) return true
+  const active = await scheduledConsent(db, t)
+  return (
+    !!active &&
+    active.account === t.smsConsent?.account &&
+    active.recordedAt === t.smsConsent.recordedAt
+  )
+}
 const smsPhone = (t) =>
   t.smsConsent?.optedIn === true &&
-  !t.direct &&
+  (!t.direct || !!t.smsConsent.account) &&
   /^\+1\d{10}$/.test(t.smsConsent.number) &&
   t.smsConsent.number === '+1' + t.phone.slice(-10)
     ? t.smsConsent.number
@@ -169,6 +205,7 @@ async function smsFlush(env, id = null) {
     const stale =
       !ride ||
       smsPhone(ride) !== e.phone ||
+      !(await currentConsent(db, ride)) ||
       (e.id.includes(':remind-') &&
         (ride.status !== 'approved' || !e.id.endsWith('-' + ride.time))) ||
       (['on the way', 'arrived', 'request', 'approved'].some((x) =>
@@ -375,6 +412,7 @@ async function twilioHook(req, env, path) {
     const t = JSON.parse(row.body)
     if (
       smsPhone(t) !== phone ||
+      !(await currentConsent(db, t)) ||
       t.messages.some((m) => m.smsId === data.MessageSid)
     )
       return xml()

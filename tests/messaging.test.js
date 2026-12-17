@@ -57,7 +57,10 @@ test('automatic SMS approval, opt-in, reminders, signed replies, opt-out and dup
   const code = ['sms', 'payments', 'extras', 'booking', 'worker']
     .map((f) => fs.readFileSync('hosted/' + f + '.mjs', 'utf8'))
     .join('\n')
-    .replace('export default {', 'return {smsQueue,smsTick,bookingReply,')
+    .replace(
+      'export default {',
+      'return {scheduledConsent,smsQueue,smsTick,bookingReply,',
+    )
   const worker = Function('fetch', code)(mock)
   const from = '+18165550120'
   let t = {
@@ -171,5 +174,51 @@ test('automatic SMS approval, opt-in, reminders, signed replies, opt-out and dup
   await worker.smsQueue(env, { ...t, status: 'canceled' }, t)
   assert.equal(sent.length, 4)
   assert.match(sent[3].Body, /canceled/)
+  const direct = {
+    ...t,
+    id: 'dispatch',
+    direct: true,
+    name: 'Test Rider',
+    email: 'test@example.com',
+  }
+  const profile = {
+    name: direct.name,
+    email: direct.email,
+    phone: t.phone,
+    smsConsent: {
+      ...t.smsConsent,
+      recordedAt: 42,
+      disclosure: 'account-sms-v1',
+    },
+  }
+  const put = db.prepare('INSERT OR REPLACE INTO profiles VALUES (?,?)')
+  put.run('a'.repeat(64), JSON.stringify(profile))
+  assert.equal(
+    await worker.scheduledConsent(DB, {
+      ...direct,
+      email: 'other@example.com',
+    }),
+    null,
+  )
+  assert.equal(
+    await worker.scheduledConsent(DB, { ...direct, walkUp: true }),
+    null,
+  )
+  direct.smsConsent = await worker.scheduledConsent(DB, direct)
+  t = direct
+  save()
+  await worker.smsQueue(env, t, { ...t, status: 'created' })
+  assert.equal(sent.length, 5)
+  assert.match(sent[4].Body, /Ride confirmed/)
+  put.run('b'.repeat(64), JSON.stringify(profile))
+  assert.equal(await worker.scheduledConsent(DB, t), null)
+  db.prepare('DELETE FROM profiles WHERE id=?').run('b'.repeat(64))
+  profile.smsConsent.optedIn = false
+  put.run('a'.repeat(64), JSON.stringify(profile))
+  const before = t
+  t = { ...t, status: 'arrived' }
+  save()
+  await worker.smsQueue(env, t, before)
+  assert.equal(sent.length, 5)
   db.close()
 })

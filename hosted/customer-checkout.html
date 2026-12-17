@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ZYPKC checkout</title>
+  <link rel="stylesheet" href="/style.css">
+  <style>
+    body {display:block;background:#15111d;color:#fff;margin:0}
+    #book.checkingOut {margin:auto;max-height:none;border-radius:0;min-height:100dvh;padding-top:28px}
+    #book h1 {font-size:24px;overflow-wrap:anywhere;margin:10px 0 24px}
+    #book strong {color:#ffda79;letter-spacing:.08em;font-size:13px}
+    #book #submit {width:100%;min-height:52px}
+    #book #checkoutError {color:#ffc1b6}
+  </style>
+  <script defer src="/checkout.js"></script>
+  <script defer src="/customer-checkout.js"></script>
+</head>
+<body>
+  <main id="book" class="checkingOut">
+    <strong>ZYPKC</strong>
+    <h1 id="rider">Open checkout from the driver app</h1>
+    <form hidden>
+      <label>Cardholder name<input id="holder" autocomplete="cc-name" required maxlength="120"></label>
+      <!--fields-->
+      <p id="checkoutError" role="alert"></p>
+      <button id="submit" type="submit" disabled>Loading secure fields…</button>
+    </form>
+  </main>
+</body>
+</html>

@@ -531,6 +531,8 @@ async function bookings(env, me, driver, b) {
         ...(walkUp ? { arrival: time } : {}),
         status: walkUp ? 'arrived' : 'approved',
       }
+      if (env.TWILIO_SERVICE && !walkUp)
+        trip.smsConsent = await scheduledConsent(db, trip)
       const saved = await db
         .prepare(
           "INSERT OR IGNORE INTO trips SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM trips WHERE (pickup<? AND pickup+(json_extract(body,'$.minutes')+10)*60000>? AND json_extract(body,'$.status') IN ('charging','approved','on the way','arrived','riding')) OR (?=1 AND json_extract(body,'$.status') IN ('on the way','arrived','riding')))",
@@ -546,6 +548,8 @@ async function bookings(env, me, driver, b) {
         )
         .run()
       guard(saved.meta.changes, 'Schedule changed. Refresh and try again.')
+      if (trip.smsConsent)
+        await smsQueue(env, trip, { ...trip, status: 'created' }).catch(() => {})
       return jsonReply(await list())
     }
     guard(
