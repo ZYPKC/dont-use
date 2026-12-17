@@ -34,7 +34,19 @@ security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$secret" 
 security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
 identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Apple Distribution/{print $2; exit}')
 [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]]
-xcodebuild -project ZYPKC.xcodeproj -scheme ZYPKC -configuration Release -destination 'generic/platform=iOS' -archivePath build/ZYPKC.xcarchive CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" PROVISIONING_PROFILE_SPECIFIER="$uuid" archive
+entitlements="$work/Driver.entitlements"
+plutil -create xml1 "$entitlements"
+if [[ "$(read_profile Entitlements:com.apple.developer.carplay-maps 2>/dev/null || true)" == true ]]; then
+  /usr/libexec/PlistBuddy -c "Add :com.apple.developer.carplay-maps bool true" "$entitlements"
+  /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest dict" \
+    -c "Add :UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes bool true" \
+    -c "Add :UIApplicationSceneManifest:UISceneConfigurations dict" \
+    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication array" \
+    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0 dict" \
+    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneClassName string CPTemplateApplicationScene" \
+    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName string ZYPKC.CarDisplayDelegate" Info.plist
+fi
+xcodebuild -project ZYPKC.xcodeproj -scheme ZYPKC -configuration Release -destination 'generic/platform=iOS' -archivePath build/ZYPKC.xcarchive CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" PROVISIONING_PROFILE_SPECIFIER="$uuid" CODE_SIGN_ENTITLEMENTS="$entitlements" archive
 cat > "$work/export.plist" <<EOF
 <plist version="1.0"><dict>
 <key>method</key><string>release-testing</string>
@@ -47,8 +59,9 @@ EOF
 xcodebuild -exportArchive -archivePath build/ZYPKC.xcarchive -exportPath build/AdHoc -exportOptionsPlist "$work/export.plist"
 unzip -q build/AdHoc/*.ipa -d "$work"
 codesign --verify --deep --strict "$work"/Payload/*.app
+test -s "$work"/Payload/*.app/KCSpeed.bin
 cmp "$profile" "$work"/Payload/*.app/embedded.mobileprovision
 for plist in "$work"/Payload/*.app/Info.plist; do
   [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "4.0" ]]
-  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "6" ]]
+  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "7" ]]
 done

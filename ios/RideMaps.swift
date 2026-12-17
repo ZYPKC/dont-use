@@ -61,6 +61,9 @@ struct NavigationRide:View {
                     }.background(Color.plum.opacity(0.94),in:Capsule()).accessibilityHint("Ride details")
                 }.foregroundStyle(.white).padding(.horizontal,12).padding(.top,4)
             }
+            .overlay(alignment:.bottomLeading){
+                SpeedBadges().padding(.leading,14).padding(.bottom,32).allowsHitTesting(false)
+            }
             .safeAreaInset(edge:.bottom,spacing:0){controls}
             .toolbar(.hidden,for:.navigationBar,.tabBar)
             .confirmationDialog("Complete the ride and disconnect passengers?",isPresented:$ending,titleVisibility:.visible) {

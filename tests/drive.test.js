@@ -104,5 +104,29 @@ test('Drive music isolation, queue controls, blocks and scheduled rides', async 
   await call('service')
   await call('service')
   await call('add', { id: '2' }, true, 400)
+  const list = await call('addPlaylist', { id: 'pl.test' })
+  const fields = {
+    qid: list.now.qid,
+    count: list.queue.length,
+    tail: list.queue.at(-1).qid,
+  }
+  await call('clearQueue', { ...fields, stop: true }, false, 400)
+  await call('clearQueue', { ...fields, tail: 'stale' }, true, 400)
+  const kept = await call('clearQueue', fields)
+  assert.equal(kept.now.qid, list.now.qid)
+  assert.deepEqual(kept.queue, [])
+  for (let i = 0; i < 52; i++) await call('addPlaylist', { id: 'pl.test' })
+  const big = await call('state')
+  assert.equal(big.queue.length, 104)
+  const empty = await call('clearQueue', {
+    qid: big.now.qid,
+    count: 104,
+    tail: big.queue.at(-1).qid,
+    stop: true,
+  })
+  assert.equal(empty.now, null)
+  assert.deepEqual(empty.queue, [])
+  assert.equal(empty.service, true)
+  assert.equal(empty.epoch, big.epoch)
   db.close()
 })

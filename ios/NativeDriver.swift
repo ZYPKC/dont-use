@@ -82,7 +82,7 @@ struct RefundPanel: View {
 }
 @main
 struct ZYPKCApp: App {
-    @StateObject var store=DispatchStore()
+    @StateObject var store=DispatchStore.shared
     @AppStorage("pickupBuffer") private var buffer=5
     @Environment(\.scenePhase) private var phase
     var body: some Scene {
@@ -301,6 +301,10 @@ struct DriveReply:View {
 struct PlaybackSummary:View {
     @EnvironmentObject var store:DispatchStore
     let state:Snapshot
+    @State private var clearing:Snapshot?
+    private func clear(_ snapshot:Snapshot,stop:Bool) {
+        Task {await store.call("clearQueue",["epoch":snapshot.epoch,"qid":snapshot.now?.qid ?? "","tail":snapshot.queue.last?.qid ?? "","count":snapshot.queue.count,"stop":stop])}
+    }
     @State private var blocking:Track?
     @State private var expanded=false
     var body:some View {
@@ -334,6 +338,16 @@ struct PlaybackSummary:View {
             HStack {
                 Text("Queue").font(.subheadline.bold())
                 Spacer()
+                if !state.queue.isEmpty || state.now != nil {
+                    Button("Clear Queue",role:.destructive){clearing=state}
+                        .font(.subheadline.bold()).frame(minHeight:44)
+                        .confirmationDialog("Clear music?",isPresented:Binding(get:{clearing != nil},set:{if !$0 {clearing=nil}}),titleVisibility:.visible,presenting:clearing){snapshot in
+                            Button("Stop and clear everything",role:.destructive){clear(snapshot,stop:true)}
+                            if !snapshot.queue.isEmpty && snapshot.now != nil {
+                                Button("Keep this song and clear the rest"){clear(snapshot,stop:false)}
+                            }
+                        }
+                }
                 if state.queue.count>3 {
                     Button(expanded ? "Show less":"Show all (\(state.queue.count))"){expanded.toggle()}.font(.subheadline)
                 }
@@ -946,6 +960,10 @@ struct Options: View {
                     Text("https://zypkc.com/scan")
                 }
                 Button("Allow Apple Music"){Task{await store.authorize()}}
+                Section("Speed limits"){
+                    Text("Kansas City area · December 2026. Posted road signs take priority. A dash means the limit is unknown.")
+                    Link("© OpenStreetMap contributors · ODbL",destination:URL(string:"https://www.openstreetmap.org/copyright")!)
+                }
                 Button("Sign out",role:.destructive){store.signOut()}.disabled(store.snapshot?.service==true)
             }.driverSurface().navigationTitle("Settings")
         }

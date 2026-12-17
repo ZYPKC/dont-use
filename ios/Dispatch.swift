@@ -87,6 +87,7 @@ struct DriverContact: Decodable, Identifiable {
 struct ContactList: Decodable {let contacts:[DriverContact]}
 @MainActor
 final class DispatchStore: NSObject, ObservableObject {
+    static let shared=DispatchStore()
     @Published var pickupScreen:PickupPresentation?
     @Published var departureDate:Date?
     @Published var departureText=""
@@ -181,7 +182,11 @@ final class DispatchStore: NSObject, ObservableObject {
         clearPickupAlert();pendingEnd=nil;tripsLoaded=false;pickupScreen=nil;tappedPickup=nil;shownPickup=""
         locator.stopUpdatingLocation();Vault.save("");key="";connected=false;contacts=[];trips=[];songs=[];snapshot=nil;reset()
     }
+    private var monitoring=false
     func loop() async {
+        guard !monitoring else{return}
+        monitoring=true
+        defer {monitoring=false}
         if !key.isEmpty { await connect(key) }
         while !Task.isCancelled {
             if connected && !busy {

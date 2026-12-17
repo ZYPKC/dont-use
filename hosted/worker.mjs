@@ -290,6 +290,19 @@ async function serve(req, env) {
           })),
         )
         if (target === s && !s.now) next()
+      } else if (op === 'clearQueue') {
+        guard(driver)
+        guard(
+          (s.now?.qid || '') === b.qid &&
+            (s.queue.at(-1)?.qid || '') === b.tail &&
+            b.count === s.queue.length,
+          'Queue changed. Check it and try again.',
+        )
+        s.queue = []
+        if (b.stop === true) {
+          s.now = null
+          s.paused = false
+        }
       } else if (op === 'blockSong') {
         guard(driver && s.now && s.now.qid === b.qid)
         s.blockedSongs = [
