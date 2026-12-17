@@ -689,9 +689,9 @@ async function editTripRoute(access) {
     (route.override
       ? ' · Driver-set fare stays in place.'
       : ' · Fare recalculates when you save.')
-  if (route.stops.length >= 8) stop.parentElement.hidden = true
+  if (route.stops.length >= 8) stop.parentElement.remove()
   addressInput(destination)
-  addressInput(stop)
+  if (stop.isConnected) addressInput(stop)
   dialog.onclose = () => dialog.remove()
   dialog.querySelector('.quiet').onclick = () => dialog.close()
   editor.onsubmit = async (e) => {
@@ -712,10 +712,9 @@ async function editTripRoute(access) {
         ...updated.stops,
         updated.to,
       ].join(' → ')
-      destination.parentElement.hidden =
-        stop.parentElement.hidden =
-        submit.hidden =
-          true
+      destination.parentElement.remove()
+      stop.parentElement.remove()
+      submit.remove()
       result.textContent = 'Route saved. No further approval is needed.'
       if (!access.token) await rideCall('trips').catch(() => {})
     } catch (err) {
