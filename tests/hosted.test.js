@@ -50,6 +50,27 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       const ok = (x) => Response.json({ livemode: true, ...x })
       if (p === '/v1/token')
         return ok({ accessToken: 'test', expiresInSeconds: 900 })
+      if (
+        p === '/v1/directions' &&
+        new URL(url).searchParams.get('requestsAlternateRoutes') === 'true'
+      ) {
+        return ok({
+          routes: [
+            { name: 'Slow', durationSeconds: 900, stepIndexes: [0] },
+            { name: 'Fast', durationSeconds: 620, stepIndexes: [1] },
+          ],
+          steps: [
+            { stepPathIndex: 0 },
+            { stepPathIndex: 1, instructions: 'Turn left' },
+          ],
+          stepPaths: [
+            [0, 1],
+            [0, 2],
+          ].map((pair) =>
+            pair.map((n) => ({ latitude: 39 + n * 0.01, longitude: -94 })),
+          ),
+        })
+      }
       if (p === '/v1/directions')
         return ok({
           routes: [
@@ -180,6 +201,19 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
         )
       ).json()
     if (mode === 'paid') {
+      const coords = { origin: [39, -94], destination: [39.02, -94] }
+      assert.ok((await call('trafficRoutes', false, coords)).error)
+      assert.ok(
+        (await call('trafficRoutes', true, { ...coords, origin: [100, -94] }))
+          .error,
+      )
+      const { routes } = await call('trafficRoutes', true, coords)
+      assert.deepEqual(
+        routes.map((x) => x.name),
+        ['Fast', 'Slow'],
+      )
+      assert.equal(routes[0].steps[0].instruction, 'Turn left')
+      assert.deepEqual(routes[0].steps[0].points.at(-1), coords.destination)
       const initial = await call('state', true)
       const start = await call('service', true, { epoch: initial.epoch })
       const visitor = await call('state')

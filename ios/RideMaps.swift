@@ -314,6 +314,7 @@ struct RoadPath {
     private var progress=0.0
     private var clearAt=Date.distantPast
     private var offRoad=0
+    private var retryAfter=Date.distantPast
     var arrow:String {
         let text=direction.lowercased()
         if text.contains("u-turn"){return text.contains("right") ? "arrow.uturn.right":"arrow.uturn.left"}
@@ -342,7 +343,7 @@ struct RoadPath {
         clients.removeAll()
         key="";target=nil;path=nil;fix=nil;progress=0;heading=0
         meters=0;seconds=0;remaining=0;offRoad=0
-        fetching=false;manual=false;refresh = .distantPast
+        fetching=false;manual=false;refresh = .distantPast;retryAfter = .distantPast
         direction="Finding route…";then="";message=""
     }
     private func banner(_ text:String) {
@@ -355,6 +356,7 @@ struct RoadPath {
     private func calculate(_ start:CLLocation,_ target:CLLocationCoordinate2D,alternate:Bool){
         guard !fetching else{return}
         fetching=true
+        retryAfter=Date().addingTimeInterval(12)
         refresh=Date().addingTimeInterval(15)
         if alternate {banner("Checking other roads…")}
         request=Task {
@@ -400,9 +402,8 @@ struct RoadPath {
         let match=path.match(MKMapPoint(location.coordinate),after:max(0,progress-40))
         if match.offset>max(40,location.horizontalAccuracy*1.3) {
             offRoad+=1
-            if offRoad>=3 && !fetching {
+            if offRoad>=3 && !fetching && Date()>=retryAfter {
                 banner("Recalculating…")
-                refresh = .distantPast
                 calculate(location,target,alternate:false)
                 offRoad=0
             }
@@ -441,10 +442,11 @@ struct RoadPath {
         while !Task.isCancelled {
             if Date()>clearAt {message=""}
             if let position=gps.location,position.horizontalAccuracy>=0,position.horizontalAccuracy<55,abs(position.timestamp.timeIntervalSinceNow)<10 {
+                if message=="Waiting for GPS" || message=="Enable Location in Settings" {message=""}
                 if fix?.timestamp != position.timestamp {
                     if position.course>=0 && position.speed>=1.5 {heading=position.course}
                     update(position,target)
-                    fix=position
+                    withAnimation(.linear(duration:0.7)){fix=position}
                 } else if path==nil && Date()>=refresh {update(position,target)}
             } else {banner(gps.authorizationStatus == .denied ? "Enable Location in Settings":"Waiting for GPS")}
             do {try await Task.sleep(for:.milliseconds(500))} catch {return}
@@ -471,7 +473,8 @@ struct RoadGuidance:View {
         let p=MKMapPoint(fix.coordinate)
         let range=min(1350,max(420,fix.speed*40))
         let lead=range*0.16*MKMapPointsPerMeterAtLatitude(fix.coordinate.latitude)
-        let center=MKMapPoint(x:p.x+sin(angle)*lead,y:p.y-cos(angle)*lead)
+        let lateral=carDisplay ? range*0.14*MKMapPointsPerMeterAtLatitude(fix.coordinate.latitude):0
+        let center=MKMapPoint(x:p.x+sin(angle)*lead-cos(angle)*lateral,y:p.y-cos(angle)*lead-sin(angle)*lateral)
         withAnimation(.linear(duration:0.7)){
             camera = .camera(MapCamera(centerCoordinate:center.coordinate,distance:range,heading:guide.heading,pitch:48))
         }

@@ -197,7 +197,11 @@ final class DriverTaskDelegate:NSObject,CPTemplateApplicationSceneDelegate {
     private func refresh(){
         guard let list else{return}
         let ride=current
-        let fields:[String?]=[ride?.id,ride?.status,ride?.name,ride?.payment,ride?.amount,ride?.from,ride?.to,ride?.date.rideStamp,confirming,message]
+        let guide=RoadGuide.shared
+        let active=ride.map { guide.key.hasPrefix($0.id+":") && ["on the way","riding"].contains($0.status) } ?? false
+        let route=active ? guide.path:nil
+        let routeDetail=guide.message.isEmpty ? (route?.name ?? "")+" · "+String(Int(ceil(guide.seconds/60)))+" min":guide.message
+        let fields:[String?]=[ride?.id,ride?.status,ride?.name,ride?.payment,ride?.amount,ride?.from,ride?.to,ride?.date.rideStamp,confirming,message,route?.id.uuidString,active ? routeDetail:nil,String(guide.fetching)]
         let token=fields.compactMap{$0}.joined(separator:"|")+String(working)+String(store.connected)+String(store.tripsLoaded)
         guard last != token else{return}
         last=token
@@ -223,6 +227,18 @@ final class DriverTaskDelegate:NSObject,CPTemplateApplicationSceneDelegate {
                 Task { @MainActor in await self?.advance(ride,ending:ending) }
             }
             rows.append(action)
+            if route != nil && !ending {
+                let reroute=CPListItem(text:guide.fetching ? "Checking routes…":"Reroute",detailText:routeDetail,image:UIImage(systemName:"arrow.triangle.branch"))
+                reroute.isEnabled = !guide.fetching
+                let leg=guide.key
+                reroute.handler={ _,done in
+                    done()
+                    Task { @MainActor in
+                        if guide.key==leg {guide.alternate()}
+                    }
+                }
+                rows.append(reroute)
+            }
             if ending {
                 let cancel=CPListItem(text:"Keep riding",detailText:nil)
                 cancel.handler={ [weak self] _,done in
