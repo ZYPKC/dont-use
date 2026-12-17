@@ -177,6 +177,11 @@ struct RideMap:View {
                 } else {RouteDrawing(line:line)}
             } else if trip.status=="approved" && store.upcoming?.id==trip.id {
                 Map(initialPosition:.userLocation(fallback:.automatic)) {UserAnnotation()}
+            } else if carDisplay {
+                Map(initialPosition:.userLocation(followsHeading:true,fallback:.automatic),interactionModes:[]){
+                    UserAnnotation()
+                }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll,showsTraffic:true))
+                 .mapControls {}
             } else if !error.isEmpty {
                 VStack(spacing:12){
                     Text(error).font(.callout).multilineTextAlignment(.center)
@@ -199,10 +204,16 @@ struct RideMap:View {
                 let result=try await store.dispatchRequest("rideRoute",["trip":trip.id],as:RideLine.self)
                 guard !Task.isCancelled else{return}
                 guard result.legs.count==trip.stops.count+1,result.legs.allSatisfy({$0.count>=2}) else {
-                    error="Route unavailable.";return
+                    throw URLError(.badServerResponse)
                 }
                 line=result
-            } catch {if !Task.isCancelled {self.error=error.localizedDescription}}
+            } catch {
+                guard !Task.isCancelled else{return}
+                if carDisplay {
+                    do {try await Task.sleep(for:.seconds(12))} catch {return}
+                    retry+=1
+                } else {self.error=error.localizedDescription}
+            }
         }
     }
 }

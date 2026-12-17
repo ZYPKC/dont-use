@@ -13,12 +13,17 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
     private var leg=""
     private var instruction=""
     private var canceled=""
-    private var controls=""
-    private var working=false
-    private var confirmUntil=Date.distantPast
     private var ticking:Task<Void,Never>?
     private lazy var alternate:CPMapButton = {
-        let button=CPMapButton { [weak self] _ in self?.guide.alternate() }
+        let button=CPMapButton { [weak self] _ in
+            guard let self else{return}
+            if self.canceled==self.guide.key {
+                self.canceled=""
+                self.refresh()
+            } else {
+                self.guide.alternate()
+            }
+        }
         button.image=UIImage(systemName:"arrow.triangle.branch")
         return button
     }()
@@ -40,7 +45,6 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
     }
     private func refresh(){
         let ride=current
-        refreshButtons(ride)
         guard let ride,["riding","on the way"].contains(ride.status),
               guide.key.hasPrefix(ride.id+":"),let target=guide.target else{
             if session != nil {finish()}
@@ -51,6 +55,7 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
         if leg != guide.key {finish()}
         alternate.isHidden=guide.path==nil
         alternate.isEnabled = !guide.fetching
+        alternate.image=UIImage(systemName:canceled==guide.key ? "location.fill":"arrow.triangle.branch")
         guard canceled != guide.key,let path=guide.path else{return}
         if session==nil {
             let place=MKMapItem(placemark:MKPlacemark(coordinate:target))
@@ -84,47 +89,6 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
         if let first=session.upcomingManeuvers.first {session.updateEstimates(next,for:first)}
         template.updateEstimates(estimates(guide.meters,guide.seconds),for:trip)
     }
-    private func refreshButtons(_ ride:Pickup?){
-        guard let ride else{
-            if !controls.isEmpty {template.trailingNavigationBarButtons=[];controls=""}
-            return
-        }
-        let stop=UserDefaults.standard.string(forKey:"activeRideStop") ?? ""
-        let index=stop.hasPrefix(ride.id+":") ? Int(stop.dropFirst(ride.id.count+1)) ?? 0:0
-        let confirm=confirmUntil>Date()
-        let resume = !canceled.isEmpty && canceled==guide.key
-        let token=[ride.id,ride.status,ride.payment,stop,String(confirm),String(working),String(store.connected),String(resume),store.error].joined(separator:"|")
-        if token==controls {return}
-        controls=token
-        let title:String
-        switch ride.status {
-        case "approved": title="Go Enroute"
-        case "on the way": title="Arrived"
-        case "arrived": title=ride.paid ? "Start Ride":"Payment due"
-        default: title=index<ride.stops.count ? "Next stop":confirm ? "Confirm End":"End Ride"
-        }
-        let action=CPBarButton(title:working ? "Updating…":title){[weak self] _ in
-            Task { @MainActor in
-                guard let self, !self.working,self.current?.id==ride.id,self.current?.status==ride.status else{return}
-                self.working=true
-                defer {self.working=false;self.refresh()}
-                if ride.status=="riding" {
-                    if index<ride.stops.count {
-                        UserDefaults.standard.set(ride.id+":"+String(index+1),forKey:"activeRideStop")
-                    } else if confirm && self.confirmUntil>Date(),let epoch=self.store.snapshot?.epoch {
-                        self.confirmUntil = .distantPast
-                        await self.store.endRide(ride.id,session:epoch)
-                    } else {self.confirmUntil=Date().addingTimeInterval(8)}
-                } else if let next=["approved":"on the way","on the way":"arrived","arrived":"riding"][ride.status] {
-                    await self.store.call("status",["trip":ride.id,"status":next,"early":next=="riding"])
-                }
-            }
-        }
-        action.isEnabled = !working && store.connected && (ride.status != "arrived" || ride.paid) && ride.deferred != true
-        let name=CPBarButton(title:resume ? "Resume":ride.name){[weak self] _ in self?.canceled=""}
-        name.isEnabled=resume
-        template.trailingNavigationBarButtons=[action,name]
-    }
     private var controller:CPInterfaceController?
     private var display:CPWindow?
     private var monitor:Task<Void,Never>?
@@ -137,7 +101,7 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
         template.mapDelegate=self
         template.mapButtons=[alternate]
         alternate.isHidden=true
-        template.automaticallyHidesNavigationBar=false
+        template.automaticallyHidesNavigationBar=true
         interfaceController.setRootTemplate(template,animated:false){[weak self] success,_ in
             guard let self,success else{return}
             self.ticking=Task { [weak self] in
@@ -152,7 +116,7 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
     func templateApplicationScene(_ scene:CPTemplateApplicationScene,didDisconnectInterfaceController interfaceController:CPInterfaceController,from window:CPWindow) {
         monitor?.cancel()
         monitor=nil
-        ticking?.cancel();ticking=nil;finish();controls=""
+        ticking?.cancel();ticking=nil;finish();canceled=""
         window.rootViewController=nil
         display=nil
         controller=nil
@@ -277,22 +241,18 @@ private struct CarDisplay:View {
     @EnvironmentObject var store:DispatchStore
     @AppStorage("activeRideStop") private var savedStop=""
     var body:some View {
-        ZStack(alignment:.bottomLeading) {
-            if let ride=store.trips.first(where:{["on the way","arrived","riding"].contains($0.status)}) ?? store.upcoming {
+        Group {
+            if let ride=store.trips.first(where:{["on the way","riding"].contains($0.status)}) {
                 let prefix=ride.id+":"
                 let stop=savedStop.hasPrefix(prefix) ? Int(savedStop.dropFirst(prefix.count)) ?? 0 : 0
-                RideMap(trip:ride,navigating:["on the way","riding"].contains(ride.status),stop:max(0,min(stop,ride.stops.count)),carDisplay:true)
-                    .id(ride.id)
-                if ride.status=="arrived",let arrival=ride.arrival {
-                    PickupCountdown(arrival:arrival,pickup:ride.time)
-                        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top).padding(.top,8)
-                }
+                RideMap(trip:ride,navigating:true,stop:max(0,min(stop,ride.stops.count)),carDisplay:true)
+                    .id(ride.id+":"+ride.status)
             } else {
                 Map(initialPosition:.userLocation(followsHeading:true,fallback:.automatic),interactionModes:[]){
                     UserAnnotation()
-                }.mapControls {}
+                }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll,showsTraffic:true))
+                 .mapControls {}
             }
-
-        }.allowsHitTesting(false)
+        }.ignoresSafeArea().allowsHitTesting(false)
     }
 }
