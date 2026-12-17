@@ -13,6 +13,10 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
     private var leg=""
     private var instruction=""
     private var canceled=""
+    private var controls=""
+    private var working=false
+    private var confirmRide:String?
+    private var confirmUntil=Date.distantPast
     private var ticking:Task<Void,Never>?
     private lazy var alternate:CPMapButton = {
         let button=CPMapButton { [weak self] _ in
@@ -45,6 +49,7 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
     }
     private func refresh(){
         let ride=current
+        refreshButtons(ride)
         guard let ride,["riding","on the way"].contains(ride.status),
               guide.key.hasPrefix(ride.id+":"),let target=guide.target else{
             if session != nil {finish()}
@@ -89,6 +94,47 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
         if let first=session.upcomingManeuvers.first {session.updateEstimates(next,for:first)}
         template.updateEstimates(estimates(guide.meters,guide.seconds),for:trip)
     }
+    private func refreshButtons(_ ride:Pickup?){
+        guard let ride else{
+            if !controls.isEmpty {template.trailingNavigationBarButtons=[];controls=""}
+            return
+        }
+        let stop=UserDefaults.standard.string(forKey:"activeRideStop") ?? ""
+        let index=stop.hasPrefix(ride.id+":") ? Int(stop.dropFirst(ride.id.count+1)) ?? 0:0
+        let confirm=confirmRide==ride.id && confirmUntil>Date()
+        let token=[ride.id,ride.name,ride.status,ride.payment,String(ride.paid),String(ride.deferred == true),String(ride.stops.count),stop,String(confirm),String(working),String(store.connected)].joined(separator:"|")
+        if token==controls {return}
+        controls=token
+        let title:String
+        switch ride.status {
+        case "approved": title="Go Enroute"
+        case "on the way": title="Arrived"
+        case "arrived": title=ride.paid ? "Start Ride":"Payment due"
+        default: title=index<ride.stops.count ? "Next stop":confirm ? "Confirm End":"End Ride"
+        }
+        let action=CPBarButton(title:working ? "Updating…":title){[weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.working,self.current?.id==ride.id,self.current?.status==ride.status else{return}
+                self.working=true
+                defer {self.working=false;self.refresh()}
+                if ride.status=="riding" {
+                    if index<ride.stops.count {
+                        UserDefaults.standard.set(ride.id+":"+String(index+1),forKey:"activeRideStop")
+                    } else if confirm && self.confirmUntil>Date(),let epoch=self.store.snapshot?.epoch {
+                        self.confirmRide=nil
+                        self.confirmUntil = .distantPast
+                        await self.store.endRide(ride.id,session:epoch)
+                    } else {self.confirmRide=ride.id;self.confirmUntil=Date().addingTimeInterval(8)}
+                } else if let next=["approved":"on the way","on the way":"arrived","arrived":"riding"][ride.status] {
+                    await self.store.call("status",["trip":ride.id,"status":next,"early":next=="riding"])
+                }
+            }
+        }
+        action.isEnabled = !working && store.connected && (ride.status != "arrived" || ride.paid) && ride.deferred != true
+        let name=CPBarButton(title:ride.name,handler:nil)
+        name.isEnabled=false
+        template.trailingNavigationBarButtons=[action,name]
+    }
     private var controller:CPInterfaceController?
     private var display:CPWindow?
     private var monitor:Task<Void,Never>?
@@ -101,7 +147,7 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
         template.mapDelegate=self
         template.mapButtons=[alternate]
         alternate.isHidden=true
-        template.automaticallyHidesNavigationBar=true
+        template.automaticallyHidesNavigationBar=false
         interfaceController.setRootTemplate(template,animated:false){[weak self] success,_ in
             guard let self,success else{return}
             self.ticking=Task { [weak self] in
@@ -116,7 +162,7 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
     func templateApplicationScene(_ scene:CPTemplateApplicationScene,didDisconnectInterfaceController interfaceController:CPInterfaceController,from window:CPWindow) {
         monitor?.cancel()
         monitor=nil
-        ticking?.cancel();ticking=nil;finish();canceled=""
+        ticking?.cancel();ticking=nil;finish();canceled="";controls="";confirmRide=nil
         window.rootViewController=nil
         display=nil
         controller=nil
