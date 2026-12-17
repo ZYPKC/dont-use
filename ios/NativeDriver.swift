@@ -102,7 +102,6 @@ struct ZYPKCApp: App {
                     TabView {
                         CarView().tabItem { Label("Drive",systemImage:"car.fill") }
                         Schedule().tabItem { Label("Schedule",systemImage:"calendar") }
-                        MusicDesk().tabItem { Label("Music",systemImage:"music.note") }
                         PeopleView().tabItem { Label("Customers",systemImage:"person.2.fill") }
                         Options().tabItem { Label("Settings",systemImage:"gear") }
                     }
@@ -133,7 +132,14 @@ struct RidePreferenceAlert: View {
     @ObservedObject var store: DispatchStore
     @State private var accepting=false
     var body: some View {
-        if store.connected, let state=store.snapshot, let request=state.rideRequests?.first {
+        if !store.routeNotice.isEmpty {
+            VStack(spacing:12){
+                Label("Route updated",systemImage:"arrow.triangle.turn.up.right.diamond.fill").font(.title2.bold())
+                Text(store.routeNotice).multilineTextAlignment(.center)
+                Button("Dismiss"){store.routeNotice=""}.buttonStyle(.borderedProminent)
+            }.padding(20).background(Color.plum,in:RoundedRectangle(cornerRadius:22)).padding()
+                .accessibilityAddTraits(.isModal)
+        } else if store.connected, let state=store.snapshot, let request=state.rideRequests?.first {
             ZStack {
                 Color(red:0.09,green:0.065,blue:0.12).ignoresSafeArea()
                 VStack(spacing:20) {
@@ -1049,6 +1055,7 @@ struct TripScreen: View {
                 }
             }.presentationDetents([.medium,.large])
         }
+        .onChange(of:active?.routeKey){old,new in if old != nil && new != nil {detailsOpen=false}}
         .onChange(of:active?.status){_,status in if status=="riding" {detailsOpen=false}}
         .onChange(of:active?.status){previous,status in
             if previous != nil && status == nil {
@@ -1082,13 +1089,17 @@ struct TripScreen: View {
                         Label(failure.reason+" · "+rideMoney(failure.amount),systemImage:"exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
                     }
-                    DisclosureGroup(t.payment) {
-                        Text(t.date.rideStamp)
-                        if !t.phone.isEmpty,let url=URL(string:"tel:"+t.phone){Link(t.phone.usPhone,destination:url)}
-                        Text(t.from)
-                        ForEach(t.stops.indices,id:\.self){i in Text(t.stops[i])}
-                        Text(t.to)
+                    if !t.phone.isEmpty,let url=URL(string:"tel:"+t.phone){Link(t.phone.usPhone,destination:url)}
+                    if ["pending","approved","on the way","arrived","riding"].contains(t.status) {
+                        NavigationLink("Add Stop or Change Drop-off"){RouteEditor(ride:t)}
                     }
+                    Text(t.payment)
+                    if let paid=t.captured,t.paid,paid != t.fare+t.tip {
+                        LabeledContent("Fare adjustment",value:rideMoney(t.fare+t.tip-paid)).foregroundStyle(Color.orange)
+                    }
+                }
+                Section("Route and timing") {
+                    RideRecord(from:t.from,to:t.to,stops:t.stops,pickup:t.time,history:t.history)
                 }
                 if t.paid && t.status != "refunding" {
                     ReceiptButton(trip:t)
@@ -1313,6 +1324,7 @@ struct Options: View {
                     }
                 }
                 NavigationLink {FeedbackInbox()} label:{Label("Reviews & Suggestions",systemImage:"star.bubble")}
+                NavigationLink("Music controls"){MusicDesk()}
                 Section("Pickup alerts"){
                     Stepper("Arrive \(buffer) min early",value:$buffer,in:0...30)
                     if !store.alertWarning.isEmpty {Text(store.alertWarning)}
@@ -1431,7 +1443,7 @@ struct RouteBuilder: View {
                     }
                 }
                 TextField(walkUp ? "Rider name (optional)" : "Customer name",text:$customer.name).textContentType(.name)
-                TextField(walkUp ? "Phone (optional)" : "Phone",text:$customer.phone).keyboardType(.phonePad)
+                TextField(walkUp ? "Phone (optional)" : "Phone",text:Binding(get:{customer.phone.usPhone},set:{customer.phone=$0.filter{$0.isNumber}})).keyboardType(.phonePad).textContentType(.telephoneNumber)
                 TextField("Receipt email (optional)",text:$customer.email).textContentType(.emailAddress)
                     .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                 if customer.number.count==10 {
@@ -1537,6 +1549,7 @@ struct CustomerLedger: View {
         let time:Double?
     }
     struct Receipt: Decodable,Identifiable {
+        let history:RideHistory?
         let id,name,from,to,status,method:String
         let stops:[String]
         let time:Double
@@ -1565,7 +1578,7 @@ struct CustomerLedger: View {
             if entries.isEmpty && !loading && problem.isEmpty {Text("No ride transactions yet.")}
             ForEach(entries) { t in
                 Section(date(t.time)+" · "+t.status) {
-                    Text(([t.from]+t.stops+[t.to]).joined(separator:" → "))
+                    RideRecord(from:t.from,to:t.to,stops:t.stops,pickup:t.time,history:t.history)
                     LabeledContent("Ride",value:money(t.fare))
                     LabeledContent("Tip",value:money(t.tip))
                     LabeledContent(t.method,value:money(t.paid))
@@ -1577,7 +1590,6 @@ struct CustomerLedger: View {
                         }
                     }
                     if t.paymentFailures?.isEmpty != false, let stamp=t.failedAt {Text("Payment failed "+date(stamp)).foregroundStyle(.orange)}
-                    if let ref=t.reference {Text(ref).font(.caption.monospaced()).textSelection(.enabled)}
                     ForEach(t.refunds.indices,id:\.self) { i in
                         let r=t.refunds[i]
                         VStack(alignment:.leading) {
@@ -1588,7 +1600,13 @@ struct CustomerLedger: View {
                         }.font(.caption)
                     }
                     LabeledContent("Net paid",value:money(t.paid-t.refunded+t.pending)).foregroundStyle(Color.brandGold)
-                    Text("Ride "+t.id).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                    if t.paid>0 && t.fare+t.tip != t.paid {
+                        LabeledContent("Fare adjustment",value:money(t.fare+t.tip-t.paid)).foregroundStyle(.orange)
+                    }
+                    DisclosureGroup("Payment references"){
+                        if let ref=t.reference {Text(ref).font(.caption.monospaced()).textSelection(.enabled)}
+                        Text("Ride "+t.id).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                 }
                 if t.refundable > 0 {
                     RefundPanel(id:t.id,refundable:t.refundable,refunded:t.refunded == 0 ? nil : t.refunded,refundStatus:t.refunds.last?.status,pending:t.resume,store:store,cash:t.method == "Cash",external:t.externalPaid == true,afterRefund:{ await load() })

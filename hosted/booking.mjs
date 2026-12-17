@@ -155,7 +155,7 @@ function queueNotice(env, before, trip) {
           reference: trip.id.slice(0, 8).toUpperCase(),
           time: trip.capturedAt || trip.cashReceived || Date.now(),
           paid: trip.captured ?? trip.fare + trip.tip,
-          fare: trip.fare,
+          fare: trip.receiptFare ?? trip.fare,
           tip: trip.tip,
           method: trip.cashReceived ? 'Cash' : trip.paymentLabel || 'Card',
         }
@@ -298,6 +298,8 @@ const bookingReply = (data, driver) =>
         ({
           billing,
           driverDeletedAt,
+          edits,
+          receiptFare,
           lastReceiptRequest,
           pickupBackup,
           paymentURL,
@@ -310,6 +312,9 @@ const bookingReply = (data, driver) =>
           ...trip
         }) => ({
           ...trip,
+          ...(driver
+            ? { history: rideHistory({ ...trip, consent, edits }) }
+            : {}),
           ...(driver && paymentFailures ? { paymentFailures } : {}),
           ...(driver && paymentURL ? { paymentURL: 'open' } : {}),
           messages: trip.messages
@@ -451,7 +456,9 @@ async function bookings(env, me, driver, b) {
       !cash || (!extra.length && !stops.length),
       'Cash requires a single ride without stops.',
     )
-    const legs = [{ time, from, to, stops, minutes, fare, tip }]
+    const legs = [
+      { time, from, to, stops, minutes, fare, tip, miles: meters / 1609.344 },
+    ]
     let back
     for (const x of extra) {
       guard(
@@ -475,6 +482,7 @@ async function bookings(env, me, driver, b) {
           to: from,
           stops: [...stops].reverse(),
           minutes: duration,
+          miles: distance / 1609.344,
           fare: f,
           tip:
             b.tip === 'custom'
@@ -563,6 +571,7 @@ async function bookings(env, me, driver, b) {
       )
       const trip = {
         id: b.requestId,
+        scheduledAt: Date.now(),
         contactId: await contactFor(db, phoneKey),
         name:
           walkUp && !b.name?.trim()
@@ -666,6 +675,8 @@ async function bookings(env, me, driver, b) {
       fare,
       tip,
       status: 'setup',
+      scheduledAt: Date.now(),
+      miles,
       consent: Date.now(),
       smsConsent: savedTexts || {
         optedIn: b.smsOptIn === true,
@@ -699,8 +710,11 @@ async function bookings(env, me, driver, b) {
     .prepare('SELECT owner,body FROM trips WHERE id=?')
     .bind(clean(b.trip))
     .first()
-  guard(row && (driver || me === row.owner))
+  guard(row)
   const t = JSON.parse(row.body)
+  if (['shareRoute', 'viewRoute', 'changeRoute'].includes(b.op))
+    return routeEdit(env, driver, me, b, row, t)
+  guard(driver || me === row.owner)
   if (b.op === 'deleteRide') {
     guard(driver)
     guard(
@@ -880,6 +894,15 @@ async function bookings(env, me, driver, b) {
       'Only unpaid driver rides without an open checkout can be changed. Refresh and check the price.',
     )
     t.originalPrice ??= t.fare
+    recordEdit(
+      t,
+      true,
+      'Fare $' +
+        (t.fare / 100).toFixed(2) +
+        ' → $' +
+        (b.cents / 100).toFixed(2),
+    )
+    t.overrideFare = true
     t.fare = t.total = b.cents
     await write()
     return jsonReply(await list())
@@ -896,7 +919,7 @@ async function bookings(env, me, driver, b) {
           b.base === (t.refunded || 0) &&
           Number.isSafeInteger(b.cents) &&
           b.cents > 0 &&
-          b.cents + b.base <= t.fare + t.tip,
+          b.cents + b.base <= (t.captured ?? t.fare + t.tip),
         'Confirm the amount already returned to the rider.',
       )
       t.refunded = b.base + b.cents
@@ -992,6 +1015,11 @@ async function bookings(env, me, driver, b) {
       text: 'Pickup time changed. ' + clean(b.text, 500),
       time: Date.now(),
     })
+    recordEdit(
+      t,
+      false,
+      'Pickup changed from ' + smsTime(t.time) + ' to ' + smsTime(b.time),
+    )
     t.time = b.time
     guard(
       (
@@ -1319,9 +1347,30 @@ async function bookings(env, me, driver, b) {
       )
     if (b.status === 'on the way')
       guard(t.paid || t.cash || t.direct, 'Collect payment before leaving.')
+    if (b.status === 'on the way') t.enrouteAt = Date.now()
     if (b.status === 'arrived') t.arrival = Date.now()
     if (b.status === 'riding') {
       guard(t.paid === true, 'Payment required before departure')
+      t.startedAt = Date.now()
+      if (t.arrival)
+        t.waitSeconds = Math.max(
+          0,
+          Math.round((t.startedAt - t.arrival) / 1000),
+        )
+    }
+    if (b.status === 'completed') {
+      t.endedAt = Date.now()
+      if (t.startedAt)
+        t.travelSeconds = Math.max(
+          0,
+          Math.round((t.endedAt - t.startedAt) / 1000),
+        )
+      const point = JSON.parse(
+        (await db.prepare('SELECT body FROM service WHERE id=2').first())
+          ?.body || 'null',
+      )
+      if (point?.trip === t.id && point.meters > 0)
+        t.gpsMiles = point.meters / 1609.344
     }
     t.status = b.status
   }
@@ -1331,4 +1380,164 @@ async function bookings(env, me, driver, b) {
   if (b.op === 'status' && t.status === 'completed')
     await db.prepare('DELETE FROM service WHERE id=2').run()
   return jsonReply(await list())
+}
+
+function recordEdit(t, driver, detail) {
+  ;(t.edits ??= []).push({
+    at: Date.now(),
+    by: driver ? 'Driver' : 'Rider',
+    detail,
+  })
+}
+function rideHistory(t) {
+  const {
+    scheduledAt,
+    enrouteAt,
+    arrival,
+    startedAt,
+    endedAt,
+    edits,
+    miles,
+    gpsMiles,
+    waitSeconds,
+    travelSeconds,
+  } = t
+  return {
+    scheduledAt: scheduledAt ?? t.consent,
+    enrouteAt,
+    arrival,
+    startedAt,
+    endedAt,
+    edits,
+    miles,
+    gpsMiles,
+    waitSeconds,
+    travelSeconds,
+  }
+}
+function routeSummary(t) {
+  return {
+    id: t.id,
+    to: t.to,
+    stops: t.stops,
+    fare: t.fare,
+    revision: t.routeVersion || 0,
+    override: t.overrideFare ?? t.originalPrice != null,
+  }
+}
+async function routeEdit(env, driver, me, b, row, t) {
+  const owner = me === row.owner && !t.direct
+  guard(
+    ['pending', 'approved', 'on the way', 'arrived', 'riding'].includes(
+      t.status,
+    ),
+    'This ride is closed.',
+  )
+  // A driver can share just this route for 30 minutes without exposing the rider's account.
+  const proof = (expires) =>
+    digest(JSON.stringify(['route', t.id, expires, env.DRIVER_DIGEST]))
+  if (b.op === 'shareRoute') {
+    guard(driver)
+    const expires = Date.now() + 1800000
+    return answer({
+      link:
+        'https://zypkc.com/#route=' +
+        encodeURIComponent(t.id) +
+        '.' +
+        expires +
+        '.' +
+        (await proof(expires)),
+    })
+  }
+  guard(
+    driver ||
+      owner ||
+      (Number.isSafeInteger(b.expires) &&
+        b.expires > Date.now() &&
+        b.token === (await proof(b.expires))),
+    'Use your booking or a current route link.',
+  )
+  const old = routeSummary(t)
+  if (b.op === 'viewRoute') return answer(old)
+  guard(
+    b.revision === old.revision && b.previous === t.fare,
+    'Ride changed. Reopen the route and try again.',
+  )
+  guard(
+    !t.paymentURL && (t.paid || !t.billing?.intent),
+    'Close the active checkout before changing this route.',
+  )
+  guard(
+    driver || b.override === undefined,
+    'Only the driver can override fares.',
+  )
+  const to = clean(b.to),
+    stops = [...t.stops]
+  if (b.stop) stops.push(clean(b.stop))
+  guard(stops.length <= 8, 'Up to eight stops per ride.')
+  const changed = to !== t.to || stops.length !== t.stops.length
+  guard(
+    changed || (driver && b.override !== undefined),
+    'Add a stop or change the drop-off.',
+  )
+  const points = [t.from, ...stops, to]
+  let meters = 0,
+    minutes = stops.length * 5
+  for (let i = 1; i < points.length; i++) {
+    const leg = await drive(env, points[i - 1], points[i])
+    meters += leg.meters
+    minutes += leg.minutes
+  }
+  const rate = await env.DB.prepare('SELECT cents FROM rates WHERE id=?')
+    .bind(await rateKey(row.owner, t.from, to))
+    .first()
+  const automatic =
+    (rate?.cents || price(meters)) + Math.max(0, stops.length - 1) * 500
+  const override =
+    b.override === undefined ? (old.override ? t.fare : null) : b.override
+  guard(
+    override === null ||
+      (Number.isSafeInteger(override) && override > 0 && override <= 1000000),
+    'Check the fare override.',
+  )
+  const fare = override ?? automatic
+  const money = (n) => '$' + (n / 100).toFixed(2)
+  const details = []
+  if (b.stop) details.push('Added stop ' + stops.at(-1))
+  if (to !== t.to) details.push('Drop-off changed from ' + t.to + ' to ' + to)
+  details.push(
+    (override === null ? 'Fare' : 'Driver fare') +
+      ' ' +
+      money(t.fare) +
+      ' → ' +
+      money(fare),
+  )
+  recordEdit(t, driver, details.join('\n'))
+  if (t.paid) {
+    t.captured ??= t.fare + t.tip
+    t.receiptFare ??= t.fare
+  }
+  Object.assign(t, {
+    to,
+    stops,
+    miles: meters / 1609.344,
+    minutes,
+    fare,
+    total: fare + t.tip,
+    overrideFare: override !== null,
+  })
+  if (changed) t.routeVersion = old.revision + 1
+  const saved = await env.DB.prepare(
+    'UPDATE trips SET body=? WHERE id=? AND body=?',
+  )
+    .bind(JSON.stringify(t), t.id, row.body)
+    .run()
+  guard(saved.meta.changes, 'Ride changed. Refresh and try again.')
+  if (!driver)
+    await driverPush(
+      env,
+      'Your rider changed the route. Open the ride for updated directions.',
+      underway(t),
+    )
+  return answer(routeSummary(t))
 }

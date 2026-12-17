@@ -207,12 +207,19 @@ struct NavigationRide:View {
                     .font(.subheadline.bold()).padding(.horizontal,14).frame(minHeight:44)
                     .background(Color.plum,in:Capsule()).foregroundStyle(Color.brandGold)
             }
-            if !trip.phone.isEmpty {
+            HStack(spacing:8) {
+                if trip.status=="arrived",let arrival=trip.arrival {
+                    RideClock(label:"Waiting",since:arrival)
+                } else if riding,let started=trip.history?.startedAt {
+                    RideClock(label:"Time in car",since:started)
+                }
+                if !trip.phone.isEmpty {
                 Button {contacting=true} label:{
                     Label("Contact Rider",systemImage:"phone.bubble.fill")
                         .font(.subheadline.bold()).padding(.horizontal,18).frame(minHeight:44)
                         .foregroundStyle(Color.brandGold).background(Color.plum,in:Capsule())
                 }
+            }
             }
             HStack(spacing:3){
                 action("Go Enroute","location.fill","approved","on the way",trip.paid || trip.cash==true || trip.direct==true)
@@ -293,8 +300,8 @@ struct RideMap:View {
                 if navigating {
                     let destinations=line.legs.compactMap{$0.last}
                     if destinations.indices.contains(stop) {
-                        RoadGuidance(key:trip.id+":leg"+String(stop),target:destinations[stop],label:stop<trip.stops.count ? "Stop \(stop+1)" : "Drop-off",carDisplay:carDisplay)
-                            .id(trip.id+String(stop))
+                        RoadGuidance(key:trip.routeKey+":leg"+String(stop),target:destinations[stop],label:stop<trip.stops.count ? "Stop \(stop+1)" : "Drop-off",carDisplay:carDisplay)
+                            .id(trip.routeKey+":"+String(stop))
                     }
                 } else {RouteDrawing(line:line)}
             } else if trip.status=="approved" && store.upcoming?.id==trip.id {
@@ -311,7 +318,7 @@ struct RideMap:View {
                 }.padding()
             } else {ProgressView("Loading route…")}
         }
-        .task(id:trip.id+trip.status+trip.from+String(retry)){
+        .task(id:trip.routeKey+trip.status+trip.from+String(retry)){
             error="";line=nil
             do {
                 if trip.status=="on the way" {

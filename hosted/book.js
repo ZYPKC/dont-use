@@ -60,6 +60,8 @@ function renderTrips(trips) {
  ${admin && t.direct && !t.paid && ['approved', 'on the way', 'arrived'].includes(t.status) ? (t.paymentURL ? act('Check and close open checkout', t.id, 'closePayment') : act('Mark as Paid · ' + usd(t.fare + t.tip), t.id, 'markPaid')) : ''}
  ${admin && t.phone ? act('Standing fare', t.id, 'rate') : ''}
  ${admin && t.status === 'arrived' && t.cash && !t.paid ? act('Record cash', t.id, 'cash') : ''}
+ ${['pending', 'approved', 'on the way', 'arrived', 'riding'].includes(t.status) ? act('Add stop or change drop-off', t.id, 'route') : ''}
+ ${t.paid && t.captured != null && t.captured !== t.fare + t.tip ? '<p>Original payment ' + usd(t.captured) + ' · Fare adjustment ' + usd(t.fare + t.tip - t.captured) + '</p>' : ''}
  ${!admin && ['pending', 'approved'].includes(t.status) ? act('Change pickup time', t.id, 'move') : ''}
  ${!admin && ['on the way', 'arrived', 'riding'].includes(t.status) ? act('Locate Brent', t.id, 'gps') : ''}
  ${admin && target[t.status] && (t.status !== 'arrived' || t.paid) ? act(t.status === 'arrived' ? 'Start ride' : target[t.status], t.id, target[t.status]) : ''}
@@ -80,6 +82,7 @@ tripList.onclick = async (e) => {
   if (!trip) return
   try {
     const t = displayed.find((x) => x.id === trip)
+    if (action === 'route') return await editTripRoute({ trip })
     if (action === 'gps') {
       const { point } = await rideCall('gps', { trip })
       if (!point) return alert('Waiting for a recent driver location.')
@@ -664,4 +667,70 @@ async function loadLedger(before) {
   } catch (e) {
     msg.textContent = e.message
   }
+}
+
+async function editTripRoute(access) {
+  const route = await rideCall('viewRoute', access)
+  const dialog = document.createElement('dialog')
+  dialog.innerHTML =
+    '<form><h2>Update your route</h2><p class="current"></p><label>Add a stop before drop-off<input name="stop" placeholder="Optional address" maxlength="160"></label><label>Drop-off<input name="destination" required maxlength="160"></label><p class="fare"></p><p role="status"></p><button>Save route</button><button type="button" class="quiet">Close</button></form>'
+  document.body.append(dialog)
+  const editor = dialog.querySelector('form')
+  const destination = editor.elements.destination,
+    stop = editor.elements.stop
+  const result = dialog.querySelector('[role=status]')
+  const submit = dialog.querySelector('button')
+  destination.value = route.to
+  dialog.querySelector('.current').textContent = route.stops
+    .map((x, i) => 'Stop ' + (i + 1) + ' · ' + x)
+    .join('\n')
+  dialog.querySelector('.fare').textContent =
+    usd(route.fare) +
+    (route.override
+      ? ' · Driver-set fare stays in place.'
+      : ' · Fare recalculates when you save.')
+  if (route.stops.length >= 8) stop.parentElement.hidden = true
+  addressInput(destination)
+  addressInput(stop)
+  dialog.onclose = () => dialog.remove()
+  dialog.querySelector('.quiet').onclick = () => dialog.close()
+  editor.onsubmit = async (e) => {
+    e.preventDefault()
+    submit.disabled = true
+    result.textContent = 'Updating route…'
+    try {
+      const updated = await rideCall('changeRoute', {
+        ...access,
+        revision: route.revision,
+        previous: route.fare,
+        to: destination.value,
+        stop: stop.value.trim(),
+      })
+      dialog.querySelector('.fare').textContent =
+        'Updated fare · ' + usd(updated.fare)
+      dialog.querySelector('.current').textContent = [
+        ...updated.stops,
+        updated.to,
+      ].join(' → ')
+      destination.parentElement.hidden =
+        stop.parentElement.hidden =
+        submit.hidden =
+          true
+      result.textContent = 'Route saved. No further approval is needed.'
+      if (!access.token) await rideCall('trips').catch(() => {})
+    } catch (err) {
+      result.textContent = err.message
+      submit.disabled = false
+    }
+  }
+  dialog.showModal()
+}
+if (location.hash.startsWith('#route=')) {
+  const [trip, expires, token] = location.hash.slice(7).split('.')
+  history.replaceState(null, '', location.pathname)
+  window.addEventListener('DOMContentLoaded', () =>
+    editTripRoute({ trip, expires: Number(expires), token }).catch((err) =>
+      alert(err.message),
+    ),
+  )
 }

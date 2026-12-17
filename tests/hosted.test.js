@@ -157,7 +157,7 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       }
       throw Error(p)
     }
-    const code = ['payments', 'extras', 'booking', 'worker']
+    const code = ['sms', 'payments', 'extras', 'booking', 'worker']
       .map((n) => fs.readFileSync('hosted/' + n + '.mjs', 'utf8'))
       .join('\n')
       .replace('export default {', 'return {')
@@ -319,6 +319,41 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
     assert.equal(saved.trips?.[0]?.status, 'approved', saved.error)
     assert.equal(saved.trips[0].paid, false)
     assert.equal(saved.trips[0].direct, true)
+    {
+      const directRoute = { trip: manual.requestId }
+      assert.ok((await call('viewRoute', false, directRoute)).error)
+      const shared = await call('shareRoute', true, directRoute)
+      const [ref, expiry, token] = shared.link.split('#route=')[1].split('.')
+      const access = { trip: ref, expires: Number(expiry), token }
+      assert.ok(
+        (await call('viewRoute', false, { ...access, token: 'bad' })).error,
+      )
+      const preview = await call('viewRoute', false, access)
+      assert.equal(preview.fare, 1350)
+      assert.equal(preview.phone, undefined)
+      const edit = {
+        ...access,
+        previous: 1350,
+        revision: 0,
+        to: 'Changed address',
+      }
+      assert.ok(
+        (await call('changeRoute', false, { ...edit, override: 1 })).error,
+      )
+      assert.equal((await call('changeRoute', false, edit)).fare, 1350)
+      assert.ok((await call('changeRoute', false, edit)).error)
+      assert.equal(
+        (
+          await call('changeRoute', true, {
+            ...edit,
+            revision: 1,
+            to: manual.to,
+            override: null,
+          })
+        ).fare,
+        1400,
+      )
+    }
     assert.equal((await call('scheduleRide', true, manual)).trips.length, 1)
     assert.ok(
       (
@@ -502,8 +537,11 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
         3200,
       )
       assert.equal(charges, 0)
-      for (const status of ['on the way', 'arrived'])
-        assert.ok((await call('status', true, { status })).trips)
+      const booked = clock
+      assert.ok((await call('status', true, { status: 'on the way' })).trips)
+      clock += 600000
+      assert.ok((await call('status', true, { status: 'arrived' })).trips)
+      clock += 123000
       assert.ok((await call('status', true, { status: 'riding' })).error)
       assert.ok((await call('cash')).error)
       assert.equal((await call('cash', true)).trips[0].paid, true)
@@ -525,7 +563,39 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       assert.equal(charges, 0)
       assert.ok((await call('gps', true, { lat: 39, lon: -94 })).ok)
       assert.equal((await call('gps')).point.lat, 39)
-      assert.ok((await call('status', true, { status: 'completed' })).trips)
+      clock += 10000
+      await call('gps', true, { lat: 39.001, lon: -94 })
+      const changed = await call('changeRoute', false, {
+        revision: 0,
+        previous: 1400,
+        stop: 'Coffee shop',
+        to: 'New drop-off',
+      })
+      assert.deepEqual(changed.stops, ['Coffee shop'])
+      assert.equal(changed.fare, 2445)
+      assert.equal(charges, 0)
+      clock += 320000
+      const completed = (await call('status', true, { status: 'completed' }))
+        .trips[0]
+      assert.equal(completed.history.waitSeconds, 123)
+      assert.equal(completed.history.travelSeconds, 330)
+      assert.equal(completed.history.scheduledAt, booked)
+      assert.equal(completed.history.endedAt, clock)
+      assert.ok(completed.history.gpsMiles > 0.06)
+      assert.equal(completed.history.edits.at(-1).by, 'Rider')
+      const entry = (await call('transactions')).entries[0]
+      assert.equal(entry.paid, 1680)
+      assert.equal(entry.tip, 280)
+      assert.equal(entry.history.waitSeconds, 123)
+      assert.ok(
+        (
+          await call('changeRoute', false, {
+            revision: 1,
+            previous: 2445,
+            to: 'Another stop',
+          })
+        ).error,
+      )
       assert.ok((await call('gps')).error)
       return
     }

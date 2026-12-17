@@ -28,6 +28,10 @@ struct PaymentFailure: Decodable, Identifiable {
     let time: Double
 }
 struct Pickup: Decodable, Identifiable {
+    let history:RideHistory?
+    let routeVersion,originalPrice:Int?
+    let overrideFare:Bool?
+    var routeKey:String {id+":"+String(routeVersion ?? 0)}
     let paymentFailures: [PaymentFailure]?
     let id, name, from, to, phone, email, status: String
     let count, minutes, fare, tip: Int
@@ -119,7 +123,16 @@ final class DispatchStore: NSObject, ObservableObject {
     @Published var error=""
     @Published var musicNotice=""
     @Published var songs:[Track]=[]
-    @Published var trips:[Pickup]=[]
+    @Published var routeNotice=""
+    @Published var trips:[Pickup]=[] {
+        didSet {
+            for ride in trips where ["on the way","arrived","riding"].contains(ride.status) {
+                guard let previous=oldValue.first(where:{$0.id==ride.id}), previous.routeKey != ride.routeKey else {continue}
+                let detail=ride.history?.edits?.last?.detail ?? ride.to
+                routeNotice=ride.name+" · "+ride.amount+"\n"+detail
+            }
+        }
+    }
     @Published var busy=false
     @Published var connected=false
     private let locator=CLLocationManager()
@@ -170,7 +183,7 @@ final class DispatchStore: NSObject, ObservableObject {
         locator.allowsBackgroundLocationUpdates=true
         locator.showsBackgroundLocationIndicator=true
         locator.startUpdatingLocation()
-        guard let fix=locator.location,abs(fix.timestamp.timeIntervalSinceNow)<30,fix.horizontalAccuracy>=0 else{return}
+        guard let fix=locator.location,abs(fix.timestamp.timeIntervalSinceNow)<15,fix.horizontalAccuracy>=0,fix.horizontalAccuracy<=50 else{return}
         await call("gps",["trip":trip.id,"lat":fix.coordinate.latitude,"lon":fix.coordinate.longitude])
     }
     private var identity="",epoch="",heard=false,wasPlaying=false
@@ -239,7 +252,8 @@ final class DispatchStore: NSObject, ObservableObject {
                 else {await call("state")}
                 if tick % 5 == 0 {await syncPush()}
                 if tick % 30 == 0 {await call("due")}
-                if tick % 4 == 0 {await call("trips");await shareLocation()}
+                let active=trips.contains{["on the way","arrived","riding"].contains($0.status)}
+                if tick % (active ? 2 : 4) == 0 {await call("trips");await shareLocation()}
                 tick+=1
             }
             try? await Task.sleep(for:.seconds(2))

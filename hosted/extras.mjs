@@ -278,6 +278,32 @@ async function gps(db, driver, me, b) {
         Math.abs(b.lat) <= 90 &&
         Math.abs(b.lon) <= 180,
     )
+    const previous = JSON.parse(
+      (await db.prepare('SELECT body FROM service WHERE id=2').first())?.body ||
+        'null',
+    )
+    const riding = JSON.parse(row.body).status === 'riding'
+    const now = Date.now()
+    let meters = 0
+    if (riding && previous?.riding && previous.trip === b.trip) {
+      meters = previous.meters || 0
+      const rad = Math.PI / 180
+      const delta =
+        6371000 *
+        rad *
+        Math.hypot(
+          b.lat - previous.lat,
+          (b.lon - previous.lon) * Math.cos(b.lat * rad),
+        )
+      const seconds = (now - previous.at) / 1000
+      if (
+        seconds > 0 &&
+        seconds < 90 &&
+        delta >= 5 &&
+        delta < seconds * 65 + 10
+      )
+        meters += delta
+    }
     await db
       .prepare('INSERT OR REPLACE INTO service VALUES (2,1,?)')
       .bind(
@@ -285,7 +311,9 @@ async function gps(db, driver, me, b) {
           trip: b.trip,
           lat: b.lat,
           lon: b.lon,
-          at: Date.now(),
+          at: now,
+          meters,
+          riding,
         }),
       )
       .run()
@@ -297,7 +325,9 @@ async function gps(db, driver, me, b) {
   )
   return answer({
     point:
-      point?.trip === b.trip && point.at > Date.now() - 60000 ? point : null,
+      point?.trip === b.trip && point.at > Date.now() - 60000
+        ? { trip: point.trip, lat: point.lat, lon: point.lon, at: point.at }
+        : null,
   })
 }
 async function finalizeSetup(env, t, owner, old) {
@@ -430,7 +460,8 @@ async function transactions(env, owner, driver, b) {
       time: t.time,
       status: t.status,
       fare: t.fare,
-      tip: paid ? Math.max(0, paid - t.fare) : t.tip,
+      tip: paid ? Math.max(0, paid - (t.receiptFare ?? t.fare)) : t.tip,
+      history: rideHistory(t),
       paid,
       refunded,
       pending,
