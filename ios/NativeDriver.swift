@@ -739,7 +739,8 @@ private struct RiderAccounts:View {
                         Text(account.phone.usPhone+" · "+account.email).font(.caption)
                         Text("Account "+String(account.id.prefix(8))).font(.caption).foregroundStyle(.secondary)
                     }
-                    NavigationLink("Add Card & Saved Cards"){RiderCards(account:account.id,name:account.name)}
+                    AddRiderCard(contact:DriverContact(id:account.id,name:account.name,phone:account.phone,email:account.email))
+                    NavigationLink("Saved Cards"){RiderCards(account:account.id,name:account.name)}
                     NavigationLink("Payments & refunds"){CustomerLedger(contact:DriverContact(id:account.id,name:account.name,phone:account.phone,email:account.email))}
                     Button("Delete Account",role:.destructive){selected=account}.disabled(working)
                 }
@@ -836,10 +837,11 @@ struct CustomerProfile:View {
                 if !c.notes.isEmpty {Text(c.notes).foregroundStyle(.secondary)}
             }
             Section {
-                NavigationLink("Schedule a ride",destination:RouteBuilder(contact:c))
-                if !c.revision.isEmpty {
-                    NavigationLink("Add Card to Contact"){RiderCards(account:"contact:"+c.id,name:c.name)}
+                AddRiderCard(contact:c)
+                if !c.id.hasPrefix("trip-") {
+                    NavigationLink("Saved Cards"){RiderCards(account:"contact:"+c.id,name:c.name)}
                 }
+                NavigationLink("Schedule a ride",destination:RouteBuilder(contact:c))
                 NavigationLink("Payments & refunds",destination:CustomerLedger(contact:c))
                 if !rides.isEmpty {
                     NavigationLink("Ride history") {
@@ -868,6 +870,16 @@ struct ContactEditor:View {
                     TextField("Phone number",text:$item.phone).keyboardType(.phonePad).textContentType(.telephoneNumber)
                     TextField("Email (optional)",text:$item.email).textInputAutocapitalization(.never).keyboardType(.emailAddress)
                     AddressPicker(label:"Pickup address (optional)",value:$item.address)
+                }
+                Section("Payment card") {
+                    AddRiderCard(contact:item)
+                        .disabled(item.name.isEmpty || item.number.count != 10)
+                        .onChange(of:store.contacts.map{$0.id}){_,_ in
+                            if item.revision.isEmpty,let c=store.contacts.first(where:{$0.number==item.number && $0.name==item.name}) {
+                                item.id=c.id
+                                item.revision=c.revision
+                            }
+                        }
                 }
                 Section("Private driver notes"){
                     TextField("Notes (optional)",text:$item.notes,axis:.vertical).lineLimit(3...8)
@@ -1007,6 +1019,8 @@ struct TripScreen: View {
                 }
                 if (t.direct == true || t.cash == true) && !t.paid && ["approved","on the way","arrived"].contains(t.status) {
                     ReceivedPayment(trip:t)
+                } else if !t.phone.isEmpty {
+                    Section("Payment card"){AddRiderCard(contact:t.cardContact)}
                 }
                 Section("Ride controls"){
                     if t.status=="pending" {
@@ -1433,6 +1447,7 @@ struct CustomerLedger: View {
     var body:some View {
         List {
             if !problem.isEmpty {Text(problem).foregroundStyle(.orange)}
+            AddRiderCard(contact:contact)
             NavigationLink("Stripe payments"){StripeHistory(contact:contact)}
             if entries.isEmpty && !loading && problem.isEmpty {Text("No ride transactions yet.")}
             ForEach(entries) { t in

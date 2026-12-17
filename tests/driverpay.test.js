@@ -215,6 +215,9 @@ test('Driver saved cards, pickup payment, early start and outside charges', asyn
   const active = (await call('status', start)).trips[0]
   assert.equal(active.status, 'riding')
   assert.ok(active.startedAt < ride.time)
+  await call('rideWallets',{trip},false,400)
+  assert.equal((await call('rideWallets',{trip})).accounts[0].id,account)
+  await call('chargeSaved',charge,true,400)
   await call('driverRemoveCard', charge)
   assert.equal((await call('driverCards', { account })).cards.length, 0)
   const contact = (await call('saveContact', user)).contacts[0]

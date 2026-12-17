@@ -835,7 +835,11 @@ async function bookings(env, me, driver, b) {
     )
     return jsonReply(await list())
   }
-  if (['rideWallets', 'chargeSaved'].includes(b.op)) {
+  if (b.op === 'rideWallets') {
+    guard(driver)
+    return answer({ accounts: await rideWallets(db, t, row.owner) })
+  }
+  if (b.op === 'chargeSaved') {
     guard(
       driver &&
         (t.direct || t.cash) &&
@@ -844,7 +848,6 @@ async function bookings(env, me, driver, b) {
         ['approved', 'on the way', 'arrived'].includes(t.status),
     )
     const accounts = await rideWallets(db, t, row.owner)
-    if (b.op === 'rideWallets') return answer({ accounts })
     guard(
       accounts.some((a) => a.id === b.account) &&
         b.amount === t.fare + t.tip &&

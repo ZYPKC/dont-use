@@ -191,7 +191,10 @@ private struct CardEntry:View {
     @EnvironmentObject var store:DispatchStore
     let account:String?
     let trip:Pickup?
+    var contact:DriverContact?=nil
     var saved:()->Void = {}
+    @State private var target:String?
+    @State private var confirmation=""
     @State private var sheet:PaymentSheet?
     @State private var present=false
     @State private var busy=false
@@ -205,6 +208,7 @@ private struct CardEntry:View {
                 Label(retrySetup != nil ? "Retry saving card" : trip.map{"Charge Card · "+$0.amount} ?? "Add Card",systemImage:"creditcard.fill")
                     .frame(maxWidth:.infinity,minHeight:36)
             }.buttonStyle(.borderedProminent).foregroundStyle(Color.plum).disabled(busy)
+            if !confirmation.isEmpty {Label(confirmation,systemImage:"checkmark.circle.fill").font(.subheadline).foregroundStyle(.green)}
             if busy {ProgressView()}
             if !issue.isEmpty {Text(issue).font(.footnote).foregroundStyle(.orange)}
         }.background {
@@ -218,16 +222,20 @@ private struct CardEntry:View {
         guard !busy else{return}
         busy=true
         issue=""
+        confirmation=""
         if let retrySetup {await save(retrySetup);return}
         do {
             let result:CardSession
-            if let account {
+            if let contact {
+                target=try await resolve(contact)
+            } else {target=account}
+            if let account=target {
                 result=try await store.dispatchRequest("driverAddCard",["account":account],as:CardSession.self)
             } else if let trip {
                 result=try await store.dispatchRequest("driverCard",["trip":trip.id,"amount":trip.fare+trip.tip],as:CardSession.self)
                 if result.paid==true {await store.call("trips");busy=false;return}
             } else {busy=false;return}
-            guard let secret=result.secret,account==nil || result.setup != nil else{throw URLError(.badServerResponse)}
+            guard let secret=result.secret,target==nil || result.setup != nil else{throw URLError(.badServerResponse)}
             STPAPIClient.shared.publishableKey=result.pk
             var config=PaymentSheet.Configuration()
             config.merchantDisplayName="ZYPKC"
@@ -244,13 +252,43 @@ private struct CardEntry:View {
             busy=false
         }
     }
+    @MainActor private func resolve(_ c:DriverContact) async throws -> String {
+        if c.id.count==64 {return c.id}
+        if !c.id.isEmpty && !c.id.hasPrefix("trip-") {return "contact:"+c.id}
+        if c.id.hasPrefix("trip-") {
+            let tripID=String(c.id.dropFirst(5))
+            if let ride=store.trips.first(where:{$0.id==tripID}),ride.direct != true {
+                let owners=try await store.dispatchRequest("rideWallets",["trip":tripID],as:WalletList.self).accounts
+                if let exact=owners.first(where:{!$0.id.hasPrefix("contact:")}) {return exact.id}
+            }
+        }
+        guard c.number.count==10 && !c.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+            throw NSError(domain:"ZYPKC",code:1,userInfo:[NSLocalizedDescriptionKey:"Enter a rider name and phone number to save a card."])
+        }
+        let contacts=try await store.dispatchRequest("contacts",[:],as:ContactList.self).contacts
+        if let current=contacts.first(where:{$0.number==c.number}) {
+            guard current.name.localizedCaseInsensitiveCompare(c.name) == .orderedSame else {
+                throw NSError(domain:"ZYPKC",code:1,userInfo:[NSLocalizedDescriptionKey:"This phone belongs to another contact. Open the correct customer first."])
+            }
+            return "contact:"+current.id
+        }
+        let fields:[String:Any]=["name":c.name,"phone":c.number,"email":c.email,"address":c.address,"notes":c.notes]
+        let updated=try await store.dispatchRequest("saveContact",fields,as:ContactList.self).contacts
+        guard let current=updated.first(where:{$0.number==c.number}) else {throw URLError(.badServerResponse)}
+        store.contacts=updated
+        await store.call("trips")
+        return "contact:"+current.id
+    }
     @State private var setupID=""
     @MainActor private func save(_ id:String) async {
-        guard let account else{return}
+        guard let account=target else{busy=false;return}
         do {
-            _ = try await store.dispatchRequest("driverSaveCard",["account":account,"setup":id],as:CardList.self)
+            let result = try await store.dispatchRequest("driverSaveCard",["account":account,"setup":id],as:CardList.self)
             retrySetup=nil
+            confirmation="Card saved"
+            if let last=result.cards.last {confirmation+=" · "+last.label}
             saved()
+            if contact != nil {await store.call("contacts")}
         } catch {retrySetup=id;issue=error.localizedDescription}
         busy=false
     }
@@ -274,6 +312,16 @@ private struct CardEntry:View {
             busy=false
         }
     }
+}
+struct AddRiderCard:View {
+    let contact:DriverContact
+    var saved:()->Void = {}
+    var body:some View {
+        CardEntry(account:nil,trip:nil,contact:contact,saved:saved)
+    }
+}
+extension Pickup {
+    var cardContact:DriverContact { DriverContact(id:"trip-"+id,name:name,phone:phone,email:email) }
 }
 struct RiderCards:View {
     @EnvironmentObject var store:DispatchStore
@@ -336,20 +384,22 @@ struct RideCardOptions:View {
     @EnvironmentObject var store:DispatchStore
     let trip:Pickup
     @State private var owners:[WalletOwner]=[]
+    private func refreshWallets() async {
+        do {owners=try await store.dispatchRequest("rideWallets",["trip":trip.id],as:WalletList.self).accounts;issue=""}
+        catch {issue=error.localizedDescription}
+    }
     @State private var issue=""
     var body:some View {
-        CardEntry(account:nil,trip:trip)
-            .task(id:trip.id){
-                do {owners=try await store.dispatchRequest("rideWallets",["trip":trip.id],as:WalletList.self).accounts}
-                catch {issue=error.localizedDescription}
-            }
+        if trip.paymentURL==nil {CardEntry(account:nil,trip:trip)}
+        AddRiderCard(contact:trip.cardContact){Task{await refreshWallets()}}
+            .task(id:trip.id){await refreshWallets()}
         if trip.paymentURL==nil {
             ForEach(owners){owner in
                 NavigationLink {
                     RiderCards(account:owner.id,name:owner.name,trip:trip)
                 } label:{
                     VStack(alignment:.leading){
-                        Text("Add or charge saved card")
+                        Text("Charge a saved card")
                         Text(owner.name+" · "+(owner.id.hasPrefix("contact:") ? "Driver contact":owner.email)).font(.caption)
                     }
                 }

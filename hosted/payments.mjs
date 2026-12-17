@@ -445,7 +445,7 @@ async function rideWallets(db, t, owner) {
           .bind(owner)
           .first(),
       ].filter(Boolean)
-  if (t.direct && t.contactId) {
+  if (t.contactId) {
     const contact = await db
       .prepare('SELECT body FROM driver_contacts WHERE id=? AND phone=?')
       .bind(t.contactId, phone)
