@@ -713,6 +713,68 @@ struct MusicSearch: View {
         } catch {if !Task.isCancelled && signature==requestID {note="Music search unavailable. Try again."}}
     }
 }
+private struct RegisteredRider:Decodable,Identifiable {
+    let id,name,email,phone,revision:String
+}
+private struct RegisteredPage:Decodable {let accounts:[RegisteredRider]}
+private struct RiderAccounts:View {
+    @EnvironmentObject var store:DispatchStore
+    @State private var accounts:[RegisteredRider]=[]
+    @State private var selected:RegisteredRider?
+    @State private var filter=""
+    @State private var working=false
+    @State private var warning=""
+    private var matches:[RegisteredRider] {
+        accounts.filter{filter.isEmpty || ($0.name+" "+$0.email+" "+$0.phone).localizedCaseInsensitiveContains(filter)}
+    }
+    var body:some View {
+        List {
+            if working {ProgressView()}
+            if !warning.isEmpty {Text(warning).foregroundStyle(.orange)}
+            if !working && warning.isEmpty && matches.isEmpty {Text("No matching rider accounts.")}
+            ForEach(matches){account in
+                VStack(alignment:.leading,spacing:6){
+                    Text(account.name).font(.headline)
+                    Text(account.email)
+                    Text(account.phone)
+                    Text("Account "+String(account.id.prefix(8))).font(.caption).foregroundStyle(.secondary)
+                    Button("Delete Account",role:.destructive){selected=account}
+                        .buttonStyle(.borderless).disabled(working).frame(minHeight:44)
+                }
+            }
+        }.driverSurface().navigationTitle("Rider Accounts").navigationBarTitleDisplayMode(.inline)
+        .searchable(text:$filter,prompt:"Name, phone or email")
+        .task{await reload()}.refreshable{await reload()}
+        .alert("Delete rider account?",isPresented:Binding(get:{selected != nil},set:{if !$0 {selected=nil}}),presenting:selected){account in
+            Button("Delete Account",role:.destructive){Task{await remove(account)}}
+            Button("Cancel",role:.cancel){}
+        } message:{account in
+            Text("\(account.name)\n\(account.email)\n\(account.phone)\n\nThis permanently removes the ZYPKC login, profile, saved music and saved card links. Ride and payment records and separate contacts are kept.")
+        }
+    }
+    private func reload() async {
+        guard !working else{return}
+        working=true;warning=""
+        defer{working=false}
+        do {
+            var rows:[RegisteredRider]=[]
+            repeat {
+                let page=try await store.dispatchRequest("riderAccounts",["after":rows.last?.id ?? ""],as:RegisteredPage.self)
+                rows.append(contentsOf:page.accounts)
+                if page.accounts.count<100 {break}
+            } while !Task.isCancelled
+            accounts=rows.sorted{$0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending}
+        }catch{warning=error.localizedDescription}
+    }
+    private func remove(_ account:RegisteredRider) async {
+        working=true;warning=""
+        defer{working=false}
+        do {
+            _ = try await store.dispatchRequest("deleteAccount",["account":account.id,"revision":account.revision],as:[String:Bool].self)
+            accounts.removeAll{$0.id==account.id}
+        }catch{store.error=error.localizedDescription;warning=error.localizedDescription}
+    }
+}
 struct PeopleView: View {
     @EnvironmentObject var store:DispatchStore
     @State private var editing:DriverContact?
@@ -731,6 +793,7 @@ struct PeopleView: View {
     var body: some View {
         NavigationStack {
             List {
+                NavigationLink {RiderAccounts()} label:{Label("Rider Accounts",systemImage:"person.crop.circle.badge.checkmark")}
                 if directory.isEmpty {Text(filter.isEmpty ? "Tap + to add a customer.":"No matches")}
                 ForEach(directory){c in
                     NavigationLink(destination:CustomerProfile(original:c)){
