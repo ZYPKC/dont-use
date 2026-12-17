@@ -308,6 +308,7 @@
             <label id="savedLabel" hidden
               >Payment method<select id="savedCard"></select
             ></label>
+            <!-- shared-card-start -->
             <div id="cardFields">
               <label
                 >Card number
@@ -329,6 +330,7 @@
                   maxlength="10"
               /></label></div>
             </div>
+            <!-- shared-card-end -->
             <details>
               <summary>Booking and cancellation policy</summary>
               <p>
@@ -361,5 +363,18 @@
       Private rides with Brent · <a href="tel:+18164905539">816-490-5539</a>
       <br /><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms &amp; Conditions</a>
     </footer>
+    <!-- The build serves this template separately inside the driver app. -->
+    <template id="driverCheckout">
+      <main id="book" class="checkingOut">
+        <strong>ZYPKC</strong>
+        <h1 id="rider">Open checkout from the driver app</h1>
+        <form hidden>
+          <label>Cardholder name<input id="holder" autocomplete="cc-name" required maxlength="120"></label>
+          <!--fields-->
+          <p id="checkoutError" role="alert"></p>
+          <button id="submit" type="submit" disabled>Loading secure fields…</button>
+        </form>
+      </main>
+    </template>
   </body>
 </html>

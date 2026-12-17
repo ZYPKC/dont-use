@@ -71,7 +71,7 @@ const price = (meters) => {
     ]
   )
 }
-// Only committed cancellations and refunds trigger mail. Keep failed attempts
+// Only committed payments, cancellations and refunds trigger mail. Keep failed attempts
 // with the ride and reuse the same Resend key during its deduplication window.
 function queueNotice(env, before, trip) {
   if (
@@ -253,9 +253,11 @@ const bookingReply = (data, driver) =>
           contactId,
           refunds,
           pendingMail,
+          paymentFailures,
           ...trip
         }) => ({
           ...trip,
+          ...(driver && paymentFailures ? { paymentFailures } : {}),
           ...(driver && paymentURL ? { paymentURL: 'open' } : {}),
           messages: trip.messages
             .filter((m) => driver || !m.smsId)
@@ -549,7 +551,9 @@ async function bookings(env, me, driver, b) {
         .run()
       guard(saved.meta.changes, 'Schedule changed. Refresh and try again.')
       if (trip.smsConsent)
-        await smsQueue(env, trip, { ...trip, status: 'created' }).catch(() => {})
+        await smsQueue(env, trip, { ...trip, status: 'created' }).catch(
+          () => {},
+        )
       return jsonReply(await list())
     }
     guard(
@@ -699,6 +703,81 @@ async function bookings(env, me, driver, b) {
       original = await deliverNotice(env, body).catch(() => body)
       t.pendingMail = JSON.parse(original).pendingMail
     }
+  }
+  if (b.op === 'settleIntent') {
+    guard(driver && b.hook)
+    const event = b.hook,
+      intent = t.billing?.intent
+    if (t.paid || !intent || intent !== event.data.object.id) return
+    const p = await stripe(
+      env,
+      'payment_intents/' +
+        encodeURIComponent(intent) +
+        '?expand[]=latest_charge',
+    )
+    guard(
+      p.id === intent &&
+        p.metadata?.ride === t.id &&
+        p.customer === t.billing.customer &&
+        p.amount === t.fare + t.tip &&
+        p.currency === 'usd',
+      'Payment mismatch.',
+    )
+    if (
+      p.status === 'requires_payment_method' &&
+      event.type === 'payment_intent.payment_failed'
+    ) {
+      const failure = p.last_payment_error
+      if (!failure || t.paymentFailures?.some((x) => x.id === event.id)) return
+      const reasons = {
+        insufficient_funds: 'Insufficient funds',
+        expired_card: 'Expired card',
+        incorrect_cvc: 'Incorrect security code',
+        incorrect_zip: 'Incorrect ZIP code',
+        authentication_required: 'Verification required',
+        card_declined: 'Card declined',
+      }
+      const reason =
+        reasons[failure.decline_code] ||
+        reasons[failure.code] ||
+        'Payment failed'
+      const time = event.created * 1000
+      t.failedAt = Math.max(t.failedAt || 0, time)
+      t.paymentFailures = [
+        { id: event.id, time, reason, amount: p.amount },
+        ...(t.paymentFailures || []),
+      ]
+        .sort((a, b) => b.time - a.time)
+        .slice(0, 50)
+      if (t.status === 'charging') t.status = 'payment required'
+      await write()
+      return
+    }
+    if (p.status === 'requires_capture') {
+      if (
+        event.type !== 'payment_intent.amount_capturable_updated' ||
+        !t.consent ||
+        !['charging', 'cancel charge'].includes(t.status) ||
+        p.payment_method !== t.billing.method ||
+        !t.billing.method ||
+        Date.now() / 1000 - event.created > 3600
+      )
+        return
+      // The normal charge and webhook recovery use the same capture idempotency key.
+      await captureAuthorized(env, t, p)
+    } else if (p.status === 'succeeded') {
+      guard(p.amount_received === t.fare + t.tip, 'Payment incomplete.')
+      recordCapture(t, p)
+    } else return
+    if (t.status === 'charging') {
+      t.status = 'approved'
+      t.deferred = false
+    } else if (t.status === 'cancel charge') t.status = 'canceled'
+    t.cash = false
+    delete t.paymentURL
+    delete t.pickupBackup
+    await write()
+    return
   }
   if (b.op === 'editPrice') {
     guard(
@@ -930,6 +1009,8 @@ async function bookings(env, me, driver, b) {
     await write()
     return jsonReply(await list())
   }
+  if (b.op === 'checkPayment' && driver && t.paid)
+    return jsonReply(await list())
   if (b.op === 'pickupCheckout' || b.op === 'checkPayment') {
     guard(
       driver &&

@@ -6,7 +6,6 @@ const files = {}
 for (const [name, mime] of Object.entries({
   'address.js': 'application/javascript',
   'account.js': 'application/javascript',
-  'customer-checkout.js': 'application/javascript',
   'checkout.js': 'application/javascript',
   'book.js': 'application/javascript',
   privacy: 'text/html; charset=utf-8',
@@ -20,16 +19,25 @@ for (const [name, mime] of Object.entries({
     mime,
     fs.readFileSync(name, mime === 'image/png' ? 'base64' : 'utf8'),
   ]
-const fields = files['/index.html'][1].match(
-  /<div id="cardFields">[\s\S]*?(?=\s*<\/div>\s*<details>)/,
+// Keep the driver page isolated from rider login, booking and session scripts.
+const index = files['/index.html']
+const driver = index[1].match(
+  /<template id="driverCheckout">([\s\S]*?)<\/template>/,
 )
-if (!fields || !fields[0].includes('billingZip'))
-  throw Error('Missing customer card fields')
+const fields = index[1].match(
+  /<!-- shared-card-start -->([\s\S]*?)<!-- shared-card-end -->/,
+)
+if (!driver || !fields) throw Error('Missing checkout template')
+index[1] = index[1].replace(driver[0], '')
 files['/customer-checkout'] = [
-  'text/html; charset=utf-8',
-  fs
-    .readFileSync('customer-checkout.html', 'utf8')
-    .replace('<!--fields-->', fields[0]),
+  index[0],
+  `<!doctype html><html lang="en"><head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ZYPKC checkout</title>
+    <link rel="stylesheet" href="/style.css">
+    <script defer src="/checkout.js"></script>
+  </head><body class="driverCheckout">${driver[1].replace('<!--fields-->', fields[1])}</body></html>`,
 ]
 fs.writeFileSync(
   'dist/server/index.js',

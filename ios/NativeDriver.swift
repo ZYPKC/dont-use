@@ -1077,6 +1077,10 @@ struct TripScreen: View {
                             }
                         }
                     }
+                    if !t.paid, let failure=t.paymentFailures?.first {
+                        Label(failure.reason+" · "+rideMoney(failure.amount),systemImage:"exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
                     DisclosureGroup(t.payment) {
                         Text(t.date.rideStamp)
                         if !t.phone.isEmpty,let url=URL(string:"tel:"+t.phone){Link(t.phone.usPhone,destination:url)}
@@ -1503,6 +1507,7 @@ struct CustomerLedger: View {
         let id,name,from,to,status,method:String
         let stops:[String]
         let time:Double
+        let paymentFailures:[PaymentFailure]?
         let paidAt,failedAt:Double?
         let reference:String?
         let fare,tip,paid,refunded,pending,refundable:Int
@@ -1532,7 +1537,13 @@ struct CustomerLedger: View {
                     LabeledContent("Tip",value:money(t.tip))
                     LabeledContent(t.method,value:money(t.paid))
                     if let stamp=t.paidAt {Text("Received "+date(stamp)).font(.caption)}
-                    if let stamp=t.failedAt {Text("Payment failed "+date(stamp)).foregroundStyle(.orange)}
+                    ForEach(t.paymentFailures ?? []) { failure in
+                        VStack(alignment:.leading) {
+                            Text(failure.reason+" · "+money(failure.amount)).foregroundStyle(.orange)
+                            Text(date(failure.time)).font(.caption)
+                        }
+                    }
+                    if t.paymentFailures?.isEmpty != false, let stamp=t.failedAt {Text("Payment failed "+date(stamp)).foregroundStyle(.orange)}
                     if let ref=t.reference {Text(ref).font(.caption.monospaced()).textSelection(.enabled)}
                     ForEach(t.refunds.indices,id:\.self) { i in
                         let r=t.refunds[i]

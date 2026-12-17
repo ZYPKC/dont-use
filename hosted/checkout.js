@@ -1,5 +1,6 @@
 let configPromise, cardPromise, mapPromise, activeMap, setupAttempt
 const cardState = {}
+const checkoutNode = (id) => document.getElementById(id)
 function config() {
   return (configPromise ||= rideCall('publicConfig').catch((e) => {
     configPromise = null
@@ -30,9 +31,9 @@ function mapLibrary() {
     }))
 }
 async function showRoute(q, version) {
-  $('routePanel').hidden = false
-  $('price').textContent = usd(q.total)
-  const box = $('fareMap')
+  checkoutNode('routePanel').hidden = false
+  checkoutNode('price').textContent = usd(q.total)
+  const box = checkoutNode('fareMap')
   activeMap?.destroy()
   activeMap = null
   box.textContent = 'Loading route…'
@@ -81,17 +82,90 @@ async function showRoute(q, version) {
       box.textContent = 'Route map unavailable. Your quoted total is below.'
   }
 }
-function showProblem(message) {
-  $('checkoutError').textContent = message
-  if (message) $('checkoutError').scrollIntoView({ block: 'center' })
+if (document.body.classList.contains('driverCheckout')) {
+  window.beginCheckout = async (pk, secret, rider, amount) => {
+    const notify = (state) =>
+      window.webkit.messageHandlers.checkout.postMessage(state)
+    const form = document.querySelector('form')
+    const button = checkoutNode('submit')
+    if (!form.hidden || !window.webkit?.messageHandlers?.checkout) return
+    configPromise = Promise.resolve({ pk })
+    checkoutNode('rider').textContent = rider
+    checkoutNode('holder').value = rider
+    form.hidden = false
+    const label = amount ? 'Charge ' + amount : 'Save Card'
+    try {
+      const fields = await mountCard()
+      button.textContent = label
+      button.disabled = false
+      form.onsubmit = async (event) => {
+        event.preventDefault()
+        if (button.disabled) return
+        button.disabled = true
+        notify('busy')
+        button.textContent = amount ? 'Processing…' : 'Saving…'
+        try {
+          const name = checkoutNode('holder').value.trim()
+          if (!name) throw Error('Enter the cardholder name.')
+          const details = billing({ name }, fields)
+          const intent = await confirmCard(
+            fields.stripe,
+            secret,
+            details,
+            amount ? 'charge' : 'save',
+          )
+          if (intent?.status !== 'succeeded') {
+            showProblem(
+              'Confirmation pending. Close checkout and check the rider before retrying.',
+            )
+            button.textContent = 'Pending'
+            notify('ready')
+            return
+          }
+          notify('succeeded')
+        } catch (error) {
+          showProblem(error.message)
+          button.disabled = false
+          button.textContent = label
+          notify('ready')
+        }
+      }
+    } catch (error) {
+      showProblem(error.message)
+      button.textContent = 'Close and reopen checkout'
+    }
+  }
 }
-function mountCard() {
-  return (cardPromise ||= Promise.all([
+
+function showProblem(message) {
+  checkoutNode('checkoutError').textContent = message
+  if (message) checkoutNode('checkoutError').scrollIntoView({ block: 'center' })
+}
+let processorPromise
+function cardProcessor() {
+  return (processorPromise ||= Promise.all([
     config(),
     external('https://js.stripe.com/v3/'),
   ])
-    .then(([{ pk }]) => {
-      const stripe = Stripe(pk)
+    .then(([{ pk }]) => Stripe(pk))
+    .catch((error) => {
+      processorPromise = null
+      throw error
+    }))
+}
+async function confirmCard(stripe, secret, details, action) {
+  if (action !== 'charge' && action !== 'save')
+    throw Error('Unknown card action')
+  const result =
+    action === 'charge'
+      ? await stripe.confirmCardPayment(secret, details)
+      : await stripe.confirmCardSetup(secret, details)
+  if (result.error) throw Error(result.error.message)
+  return action === 'charge' ? result.paymentIntent : result.setupIntent
+}
+function mountCard() {
+  return (cardPromise ||= cardProcessor()
+    .then((stripe) => {
       const elements = stripe.elements()
       const style = {
         base: {
@@ -129,7 +203,7 @@ function mountCard() {
     }))
 }
 function billing(b, fields) {
-  const zip = $('billingZip').value.trim()
+  const zip = checkoutNode('billingZip').value.trim()
   if (!cardState.cardNumber || !cardState.cardExpiry || !cardState.cardCvc)
     throw Error('Complete your card number, expiration and security code.')
   if (!/^\d{5}(-\d{4})?$/.test(zip))
@@ -142,7 +216,7 @@ function billing(b, fields) {
   }
 }
 async function submitBooking(b, wallet) {
-  const card = wallet ? '' : $('savedCard').value
+  const card = wallet ? '' : checkoutNode('savedCard').value
   const fields = card ? null : await mountCard()
   if (!setupAttempt?.verified) {
     const details =
@@ -157,16 +231,25 @@ async function submitBooking(b, wallet) {
         authorize: true,
       })
     if (!setupAttempt.verified) {
-      const result = wallet
-        ? await fields.stripe.confirmSetup({
-            elements: wallet,
-            clientSecret: setupAttempt.secret,
-            redirect: 'if_required',
-            confirmParams: { return_url: location.origin + '/book' },
-          })
-        : await fields.stripe.confirmCardSetup(setupAttempt.secret, details)
-      if (result.error) throw Error(result.error.message)
-      if (result.setupIntent?.status !== 'succeeded')
+      let intent
+      if (wallet) {
+        const result = await fields.stripe.confirmSetup({
+          elements: wallet,
+          clientSecret: setupAttempt.secret,
+          redirect: 'if_required',
+          confirmParams: { return_url: location.origin + '/book' },
+        })
+        if (result.error) throw Error(result.error.message)
+        intent = result.setupIntent
+      } else {
+        intent = await confirmCard(
+          fields.stripe,
+          setupAttempt.secret,
+          details,
+          'save',
+        )
+      }
+      if (intent?.status !== 'succeeded')
         throw Error('Your card still needs verification.')
       setupAttempt.verified = true
     }
@@ -178,8 +261,8 @@ async function submitBooking(b, wallet) {
   form.oninput()
   form.elements.pickup.value = centralInput(nextSlot())
   for (const k of ['cardNumber', 'cardExpiry', 'cardCvc']) fields?.[k].clear()
-  $('dates').replaceChildren()
-  $('stops').replaceChildren()
+  checkoutNode('dates').replaceChildren()
+  checkoutNode('stops').replaceChildren()
   if (riderProfile) showProfile(riderProfile)
   tripList.insertAdjacentHTML(
     'afterbegin',
@@ -193,17 +276,22 @@ async function payFare() {
   document.body.append(sheet)
   document.querySelector('main').hidden = true
   sheet.querySelector('h2').textContent = 'Pay for your ride'
-  const submit = $('submit')
-  const total = $('price')
+  const submit = checkoutNode('submit')
+  const total = checkoutNode('price')
   const parts = [
     total,
-    $('walletButtons'),
-    $('cardFields'),
-    $('checkoutError'),
+    checkoutNode('walletButtons'),
+    checkoutNode('cardFields'),
+    checkoutNode('checkoutError'),
     submit,
   ]
-  sheet.replaceChildren(sheet.querySelector('h2'), ...parts)
-  sheet.querySelector('h2').after(total)
+  // Keep booking controls available to late account responses on this page.
+  const hiddenBooking = document.createElement('div')
+  hiddenBooking.hidden = true
+  document.body.append(hiddenBooking)
+  const heading = sheet.querySelector('h2')
+  hiddenBooking.append(...sheet.children)
+  sheet.append(heading, ...parts)
   submit.textContent = 'Pay securely'
   submit.type = 'button'
   submit.disabled = true
@@ -216,7 +304,7 @@ async function payFare() {
       throw Error('Ask Brent for a current payment code.')
     total.textContent = usd(p.amount)
     const paid = () => {
-      sheet.replaceChildren()
+      hiddenBooking.append(...sheet.children)
       const success = document.createElement('h2')
       success.textContent = 'Payment received · ' + usd(p.amount)
       sheet.append(success)
@@ -230,12 +318,13 @@ async function payFare() {
     submit.onclick = async () => {
       submit.disabled = true
       try {
-        const result = await fields.stripe.confirmCardPayment(
+        const intent = await confirmCard(
+          fields.stripe,
           secret,
           billing({}, fields),
+          'charge',
         )
-        if (result.error) throw Error(result.error.message)
-        if (result.paymentIntent?.status === 'succeeded') paid()
+        if (intent?.status === 'succeeded') paid()
         else
           showProblem(
             'Payment processing. Ask Brent to check the payment status.',
@@ -253,7 +342,7 @@ if (location.pathname === '/pay')
   window.addEventListener('DOMContentLoaded', payFare)
 let express
 async function showWallet(stripe, booking, pickup) {
-  const box = $('walletButtons')
+  const box = checkoutNode('walletButtons')
   express?.destroy()
   box.hidden = true
   const version = revision
@@ -280,7 +369,7 @@ async function showWallet(stripe, booking, pickup) {
       box.hidden = !(m?.applePay || m?.googlePay)
   })
   button.on('click', (event) => {
-    if (!pickup && !$('authorize').checked) {
+    if (!pickup && !checkoutNode('authorize').checked) {
       showProblem('Check the payment authorization above first.')
       event.reject?.()
       return
@@ -288,7 +377,7 @@ async function showWallet(stripe, booking, pickup) {
     event.resolve()
   })
   button.on('confirm', async (event) => {
-    const submit = $('submit')
+    const submit = checkoutNode('submit')
     if (submit.disabled || version !== revision || express !== button) return
     submit.disabled = true
     try {
@@ -306,7 +395,7 @@ async function showWallet(stripe, booking, pickup) {
           throw Error('Check payment status with Brent.')
         pickup.paid()
       } else {
-        if (!$('authorize').checked || version !== revision)
+        if (!checkoutNode('authorize').checked || version !== revision)
           throw Error('Review the fare again.')
         await submitBooking(booking, elements)
       }

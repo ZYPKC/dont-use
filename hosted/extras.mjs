@@ -435,6 +435,7 @@ async function transactions(env, owner, driver, b) {
       externalPaid: !!t.externalPaid,
       paidAt: t.cashReceived || t.capturedAt,
       failedAt: t.failedAt,
+      paymentFailures: driver ? t.paymentFailures : undefined,
       reference: driver ? t.billing?.intent : undefined,
       refundable:
         driver &&

@@ -1,3 +1,93 @@
+// Verify the exact request before trusting a ride reference. Re-read the
+// intent with the site's own key before changing any payment state.
+async function stripeHook(req, env) {
+  if (req.method !== 'POST') return new Response(null, { status: 405 })
+  if (!env.STRIPE_WEBHOOK_SECRET) return new Response(null, { status: 503 })
+  const fields = (req.headers.get('stripe-signature') || '')
+    .split(',')
+    .map((x) => x.trim())
+  const stamp = fields.find((x) => /^t=\d+$/.test(x))?.slice(2)
+  const reject = () => new Response(null, { status: 400 })
+  if (!stamp || Math.abs(Date.now() / 1000 - Number(stamp)) > 300)
+    return reject()
+  const raw = await req.text()
+  const enc = new TextEncoder()
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(env.STRIPE_WEBHOOK_SECRET),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['verify'],
+  )
+  let verified = false
+  for (const f of fields.filter((x) => /^v1=[0-9a-f]{64}$/.test(x))) {
+    const sig = Uint8Array.from(f.slice(3).match(/../g), (x) => parseInt(x, 16))
+    if (
+      await crypto.subtle.verify(
+        'HMAC',
+        key,
+        sig,
+        enc.encode(stamp + '.' + raw),
+      )
+    ) {
+      verified = true
+      break
+    }
+  }
+  if (!verified) return reject()
+  const event = JSON.parse(raw)
+  const obj = event.data?.object
+  const ok = () => new Response(null, { status: 200 })
+  if (event.livemode !== true || !obj || event.account) return ok()
+  if (event.type === 'refund.updated' && obj.payment_intent) {
+    const row = await env.DB.prepare(
+      "SELECT body FROM trips WHERE json_extract(body,'$.billing.intent')=? LIMIT 1",
+    )
+      .bind(obj.payment_intent)
+      .first()
+    if (row) await refreshRefunds(env, JSON.parse(row.body), row.body)
+    return ok()
+  }
+  if (
+    ![
+      'payment_intent.succeeded',
+      'payment_intent.payment_failed',
+      'payment_intent.amount_capturable_updated',
+    ].includes(event.type) ||
+    obj.object !== 'payment_intent' ||
+    !obj.metadata?.ride ||
+    !obj.id
+  )
+    return ok()
+  const row = await env.DB.prepare('SELECT body FROM trips WHERE id=?')
+    .bind(obj.metadata.ride)
+    .first()
+  if (!row) return ok()
+  const t = JSON.parse(row.body)
+  if (t.billing?.intent !== obj.id) return ok()
+  if (!t.paid)
+    await bookings(env, 'driver', true, {
+      op: 'settleIntent',
+      trip: t.id,
+      hook: event,
+    })
+  // A lost response or duplicate event may retry a queued receipt, never the charge.
+  const saved = await env.DB.prepare('SELECT body FROM trips WHERE id=?')
+    .bind(t.id)
+    .first()
+  if (saved && JSON.parse(saved.body).pendingMail?.length) {
+    const pending = JSON.parse(await deliverNotice(env, saved.body))
+      .pendingMail?.[0]
+    if (
+      pending &&
+      pending.attempts < 10 &&
+      pending.created > Date.now() - 23 * 3600000
+    )
+      return new Response(null, { status: 503 })
+  }
+  return ok()
+}
+
 async function stripeAccount(env) {
   const r = await fetch('https://api.stripe.com/v1/account', {
     headers: { Authorization: 'Bearer ' + env.STRIPE_SECRET },
@@ -238,6 +328,11 @@ async function collect(env, t, write) {
       t.id + '-confirm',
     )
   }
+  return captureAuthorized(env, t, paid)
+}
+async function captureAuthorized(env, t, paid) {
+  const bill = t.billing,
+    amount = t.fare + t.tip
   if (paid.status === 'requires_capture') {
     guard(
       paid.id === bill.intent &&

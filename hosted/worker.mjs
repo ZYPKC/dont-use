@@ -357,6 +357,13 @@ async function manageRiders(db, b) {
 async function serve(req, env) {
   const url = new URL(req.url),
     path = url.pathname
+  if (path === '/stripe/webhook') {
+    try {
+      return await stripeHook(req, env)
+    } catch {
+      return new Response(null, { status: 503 })
+    }
+  }
   if (path === '/twilio/inbound' || path === '/twilio/status') {
     try {
       return await twilioHook(req, env, path.slice(8))

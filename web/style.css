@@ -1106,3 +1106,10 @@ body.inCar:not(.choosing) .welcomeActions {padding:12px 18px calc(12px + env(saf
   .inCar .rideShortcuts :is(button,a) {font-size:14px;gap:5px;flex-direction:column}
   .inCar #contactBrent {font-size:14px;gap:8px}
 }
+
+body.driverCheckout {display:block;background:#15111d;color:#fff;margin:0}
+.driverCheckout #book.checkingOut {margin:auto;max-height:none;border-radius:0;min-height:100dvh;padding-top:28px}
+.driverCheckout #book h1 {font-size:24px;overflow-wrap:anywhere;margin:10px 0 24px}
+.driverCheckout #book strong {color:#ffda79;letter-spacing:.08em;font-size:13px}
+.driverCheckout #book #submit {width:100%;min-height:52px}
+.driverCheckout #book #checkoutError {color:#ffc1b6}

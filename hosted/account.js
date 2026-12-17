@@ -265,7 +265,7 @@ let accountCard
 $('cardEditor').ontoggle = async () => {
   if (!$('cardEditor').open || accountCard) return
   try {
-    const { stripe } = await mountCard()
+    const stripe = await cardProcessor()
     accountCard = stripe.elements().create('card', {
       disableLink: true,
       style: { base: { color: '#fff', fontSize: '16px' } },
@@ -284,14 +284,20 @@ $('saveCard').onclick = async () => {
   }
   $('saveCard').disabled = true
   try {
-    const { stripe } = await mountCard()
+    const stripe = await cardProcessor()
     msg.textContent = 'Verifying card…'
     if (!pendingCard) {
       const setup = await rideCall('addCard', { consent: true })
-      const result = await stripe.confirmCardSetup(setup.secret, {
-        payment_method: { card: accountCard },
-      })
-      if (result.error) throw Error(result.error.message)
+      const intent = await confirmCard(
+        stripe,
+        setup.secret,
+        {
+          payment_method: { card: accountCard },
+        },
+        'save',
+      )
+      if (intent?.status !== 'succeeded')
+        throw Error('Your card still needs verification.')
       pendingCard = setup.setup
     }
     renderCards(await rideCall('saveCard', { setup: pendingCard }))

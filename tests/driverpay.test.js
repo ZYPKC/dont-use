@@ -62,7 +62,13 @@ test('Driver saved cards, pickup payment, early start and outside charges', asyn
     },
     refunds: { data: [] },
   }
+  const receipts = []
+  let captures = 0
   const mock = async (url, opts) => {
+    if (url === 'https://api.resend.com/emails') {
+      receipts.push(JSON.parse(opts.body))
+      return Response.json({ id: 'sent' })
+    }
     const path = url.split('/v1/')[1].split('?')[0],
       p = Object.fromEntries(new URLSearchParams(opts.body))
     const ok = (x) => Response.json({ ...x, livemode: true })
@@ -107,6 +113,13 @@ test('Driver saved cards, pickup payment, early start and outside charges', asyn
     if (path === 'payment_intents/pi_mock/confirm') {
       assert.equal(p.payment_method, 'pm_mock')
       confirmed++
+      pi.status = 'succeeded'
+      pi.amount_received = pi.amount
+      return ok(pi)
+    }
+    if (path === 'payment_intents/pi_mock/capture') {
+      assert.equal(opts.headers['Idempotency-Key'], 'zy-recovery-capture')
+      if (++captures === 1) throw Error('connection lost')
       pi.status = 'succeeded'
       pi.amount_received = pi.amount
       return ok(pi)
@@ -247,11 +260,93 @@ test('Driver saved cards, pickup payment, early start and outside charges', asyn
     ),
   )
   await call('driverCard', { trip: nextRide.id, amount: 100 })
+  env.STRIPE_WEBHOOK_SECRET = 'mock-only'
+  env.RESEND_API_KEY = 'mock'
+  env.RESEND_FROM = 'rides@example.org'
+  const hook = async (type, age = 0, bad = false) => {
+    const created = Math.floor(Date.now() / 1000) - age
+    const body = JSON.stringify({
+      id: 'evt_' + type,
+      type,
+      created,
+      livemode: true,
+      data: {
+        object: { object: 'payment_intent', id: pi.id, metadata: pi.metadata },
+      },
+    })
+    const sig = require('node:crypto')
+      .createHmac('sha256', bad ? 'wrong' : env.STRIPE_WEBHOOK_SECRET)
+      .update(created + '.' + body)
+      .digest('hex')
+    const result = await app.fetch(
+      new Request('https://zypkc.com/stripe/webhook', {
+        method: 'POST',
+        body,
+        headers: { 'Stripe-Signature': 't=' + created + ',v1=' + sig },
+      }),
+      env,
+    )
+    return result.status
+  }
+  pi.last_payment_error = {
+    code: 'card_declined',
+    decline_code: 'insufficient_funds',
+  }
+  assert.equal(await hook('payment_intent.payment_failed', 0, true), 400)
+  assert.equal(await hook('payment_intent.payment_failed', 600), 400)
+  assert.equal(await hook('payment_intent.payment_failed'), 200)
+  assert.equal(await hook('payment_intent.payment_failed'), 200)
+  const lookup = (id) =>
+    JSON.parse(db.prepare('SELECT body FROM trips WHERE id=?').get(id).body)
+  assert.equal(lookup(nextRide.id).paymentFailures.length, 1)
+  assert.equal(
+    lookup(nextRide.id).paymentFailures[0].reason,
+    'Insufficient funds',
+  )
+  assert.equal(receipts.length, 0)
   pi.status = 'succeeded'
+  pi.amount_received = 99
+  assert.equal(await hook('payment_intent.succeeded'), 503)
+  assert.equal(lookup(nextRide.id).paid, false)
   pi.amount_received = 100
+  assert.equal(await hook('payment_intent.succeeded'), 200)
+  assert.equal(await hook('payment_intent.succeeded'), 200)
+  assert.equal(receipts.length, 1)
+  assert.equal(receipts[0].to[0], user.email)
+  assert.match(receipts[0].text, /Total paid: \$1\.00/)
   const updated = await call('checkPayment', { trip: nextRide.id })
   assert.equal(updated.trips.find((r) => r.id === nextRide.id).paid, true)
   await call('status', { ...start, trip: nextRide.id }, true, 400)
+  const recovery = {
+    ...ride,
+    id: 'recovery',
+    direct: false,
+    status: 'charging',
+    consent: Date.now(),
+    billing: { intent: pi.id, customer: pi.customer, method: 'pm_mock' },
+  }
+  db.prepare('INSERT INTO trips VALUES(?,?,?,?)').run(
+    recovery.id,
+    account,
+    ride.time,
+    JSON.stringify(recovery),
+  )
+  Object.assign(pi, {
+    metadata: { ride: 'recovery' },
+    payment_method: 'pm_mock',
+    status: 'requires_capture',
+    amount_capturable: 100,
+  })
+  const authorized = 'payment_intent.amount_capturable_updated'
+  assert.equal(await hook(authorized), 503)
+  assert.equal(lookup('recovery').paid, false)
+  assert.equal(await hook(authorized), 200)
+  assert.equal(await hook(authorized), 200)
+  assert.equal(captures, 2)
+  assert.equal(lookup('recovery').status, 'approved')
+  assert.equal(lookup('recovery').paid, true)
+  assert.equal(receipts.length, 2)
+  db.prepare("DELETE FROM trips WHERE id='recovery'").run()
   const ref = { phone, charge: 'ch_other', amount: 1200 }
   assert.equal((await call('stripeBrowse', ref)).items.length, 1)
   await call('stripeLink', ref)

@@ -22,7 +22,13 @@ struct PassengerMessage: Decodable {
     let time: Double
 }
 struct PendingRefund: Decodable { let cents: Int }
+struct PaymentFailure: Decodable, Identifiable {
+    let id, reason: String
+    let amount: Int
+    let time: Double
+}
 struct Pickup: Decodable, Identifiable {
+    let paymentFailures: [PaymentFailure]?
     let id, name, from, to, phone, email, status: String
     let count, minutes, fare, tip: Int
     let paid: Bool
