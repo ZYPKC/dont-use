@@ -74,5 +74,5 @@ echo "Verified signed $capability"
 cmp "$profile" "$work"/Payload/*.app/embedded.mobileprovision
 for plist in "$work"/Payload/*.app/Info.plist; do
   [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "4.0" ]]
-  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "16" ]]
+  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "17" ]]
 done
