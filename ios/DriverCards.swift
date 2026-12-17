@@ -39,33 +39,50 @@ struct StripeHistory:View {
     @State private var linking:StripeCharge?
     @State private var busy=false
     @State private var issue=""
-    var body:some View {
+    private var results:[StripeCharge] {
+        if filter.isEmpty {return items}
+        return items.filter{$0.searchable.localizedCaseInsensitiveContains(filter)}
+    }
+    private var heading:some View {
+        Section {
+            if !browsing {
+                NavigationLink("Link a Stripe payment",destination:StripeHistory(contact:contact,browsing:true))
+            }
+            if busy {ProgressView()}
+            if !issue.isEmpty {Text(issue).foregroundStyle(.orange)}
+            if !busy && items.isEmpty && issue.isEmpty {
+                Text(browsing ? "No unlinked card payments on this page.":"No linked Stripe payments.")
+            }
+        } header:{Text(contact.name+" · "+contact.phone.usPhone)}
+    }
+    @ViewBuilder private func paymentRow(_ charge:StripeCharge)->some View {
+        if browsing {
+            Button{linking=charge} label:{row(charge)}
+        } else {
+            NavigationLink(destination:LinkedChargeDetail(contact:contact,item:charge)){row(charge)}
+        }
+    }
+    private var payments:some View {
         List {
-            Section(contact.name+" · "+contact.phone.usPhone){
-                if !browsing {
-                    NavigationLink("Link a Stripe payment"){StripeHistory(contact:contact,browsing:true)}
-                }
-                if busy {ProgressView()}
-                if !issue.isEmpty {Text(issue).foregroundStyle(.orange)}
-                if !busy && items.isEmpty && issue.isEmpty {
-                    Text(browsing ? "No unlinked card payments on this page.":"No linked Stripe payments.")
-                }
+            heading
+            ForEach(results){charge in paymentRow(charge)}
+            if let cursor=next {
+                Button("Load older payments"){Task{await self.load(cursor)}}
             }
-            ForEach(items.filter{filter.isEmpty || $0.searchable.localizedCaseInsensitiveContains(filter)}){item in
-                if browsing {
-                    Button{linking=item} label:{row(item)}
-                } else {
-                    NavigationLink{LinkedChargeDetail(contact:contact,item:item)} label:{row(item)}
-                }
-            }
-            if let next {Button("Load older payments"){Task{await load(next)}}}
-        }.disabled(busy).driverSurface().navigationTitle(browsing ? "Link payment":"Stripe payments")
-            .navigationBarTitleDisplayMode(.inline).searchable(text:$filter,prompt:"Name, last four, total or date")
-            .task{await load()}.refreshable{await load()}
-            .alert("Link payment to "+contact.name+"?",isPresented:Binding(get:{linking != nil},set:{if !$0 {linking=nil}}),presenting:linking){item in
-                Button("Link payment"){Task{await link(item)}}
-                Button("Cancel",role:.cancel){}
-            } message:{item in Text(rideMoney(item.amount)+" · "+item.method+"\n"+item.stamp+"\nNo new charge will be made.")}
+        }
+    }
+    private func linkAlert(_ charge:StripeCharge)->Alert {
+        let summary="\(rideMoney(charge.amount)) · \(charge.method)\n\(charge.stamp)\nNo new charge will be made."
+        return Alert(title:Text("Link payment to \(contact.name)?"),message:Text(summary),
+                     primaryButton:.default(Text("Link payment")){Task{await self.link(charge)}},secondaryButton:.cancel())
+    }
+    var body:some View {
+        payments.disabled(busy).driverSurface()
+            .navigationTitle(browsing ? "Link payment":"Stripe payments")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text:$filter,prompt:"Name, last four, total or date")
+            .task{await self.load()}.refreshable{await self.load()}
+            .alert(item:$linking,content:linkAlert)
     }
     private func row(_ item:StripeCharge)->some View {
         VStack(alignment:.leading,spacing:4){

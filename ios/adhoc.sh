@@ -39,18 +39,23 @@ plutil -create xml1 "$entitlements"
 [[ "$(read_profile Entitlements:aps-environment)" == production ]]
 /usr/libexec/PlistBuddy -c "Add :aps-environment string production" "$entitlements"
 if [[ "$(read_profile Entitlements:com.apple.developer.carplay-maps 2>/dev/null || true)" == true ]]; then
-  /usr/libexec/PlistBuddy -c "Add :com.apple.developer.carplay-maps bool true" "$entitlements"
+  capability=com.apple.developer.carplay-maps
+  delegate=CarDisplayDelegate
+elif [[ "$(read_profile Entitlements:com.apple.developer.carplay-driving-task 2>/dev/null || true)" == true ]]; then
+  capability=com.apple.developer.carplay-driving-task
+  delegate=DriverTaskDelegate
+else
+  echo "::error::CarPlay entitlement missing from the Ad Hoc profile."
+  exit 1
+fi
+/usr/libexec/PlistBuddy -c "Add :$capability bool true" "$entitlements"
   /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest dict" \
     -c "Add :UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes bool true" \
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations dict" \
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication array" \
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0 dict" \
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneClassName string CPTemplateApplicationScene" \
-    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName string ZYPKC.CarDisplayDelegate" Info.plist
-else
-  echo "::error::The selected Apple Ad Hoc profile does not include CarPlay Navigation."
-  exit 1
-fi
+    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName string ZYPKC.$delegate" Info.plist
 xcodebuild -project ZYPKC.xcodeproj -scheme ZYPKC -configuration Release -destination 'generic/platform=iOS' -archivePath build/ZYPKC.xcarchive DRIVER_IDENTITY="$identity" DRIVER_PROFILE="$uuid" DRIVER_ENTITLEMENTS="$entitlements" archive
 cat > "$work/export.plist" <<EOF
 <plist version="1.0"><dict>
@@ -66,8 +71,8 @@ unzip -q build/AdHoc/*.ipa -d "$work"
 codesign --verify --deep --strict "$work"/Payload/*.app
 codesign -d --entitlements :- "$work"/Payload/*.app > "$work/signed.plist"
 [[ "$(plutil -extract aps-environment raw "$work/signed.plist")" == production ]]
-[[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.carplay-maps' "$work/signed.plist")" == true ]]
-echo "Verified signed CarPlay navigation entitlement"
+[[ "$(/usr/libexec/PlistBuddy -c "Print :$capability" "$work/signed.plist")" == true ]]
+echo "Verified signed $capability"
 cmp "$profile" "$work"/Payload/*.app/embedded.mobileprovision
 for plist in "$work"/Payload/*.app/Info.plist; do
   [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "4.0" ]]
