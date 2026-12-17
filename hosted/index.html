@@ -150,8 +150,17 @@
               name="phone"
               type="tel"
               autocomplete="tel"
-              required /></label
-          ><label
+              required /></label>
+          <section id="smsChoice">
+            <label class="authorize">
+              <input id="smsOptIn" type="checkbox" autocomplete="off" aria-describedby="smsNotice" />
+              <span><strong>Text me ride updates (optional)</strong><br />
+              I agree to receive recurring SMS from ZYPKC at the number above for this booking, including confirmations, reminders, changes, driver arrival, cancellations, payments, refunds and two-way support.</span>
+            </label>
+            <p id="smsNotice">Consent is not a condition of purchase. Message frequency varies. Message and data rates may apply. Reply <b>STOP</b> to opt out or <b>HELP</b> for help.</p>
+            <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a> · <a href="/terms" target="_blank" rel="noopener">Terms &amp; Conditions</a>
+          </section>
+          <label
             >Email<input
               name="email"
               type="email"
@@ -288,6 +297,7 @@
     </main>
     <footer>
       Private rides with Brent · <a href="tel:+18164905539">816-490-5539</a>
+      <br /><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms &amp; Conditions</a>
     </footer>
   </body>
 </html>

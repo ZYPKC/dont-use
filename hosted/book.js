@@ -215,6 +215,13 @@ let walkUp = false,
 let amount,
   revision = 0
 const form = $('booking')
+const smsBox = $('smsOptIn')
+$('smsChoice').hidden = admin
+function resetSmsChoice() { smsBox.checked = false }
+resetSmsChoice()
+form.elements.phone.addEventListener('input',resetSmsChoice)
+sheet.addEventListener('close',resetSmsChoice)
+window.addEventListener('pageshow',resetSmsChoice)
 const centralInput = (n) =>
   new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'America/Chicago',
@@ -266,6 +273,7 @@ form.oninput = (e) => {
 form.onsubmit = async (e) => {
   e.preventDefault()
   const b = Object.fromEntries(new FormData(form))
+  b.smsOptIn = !admin && smsBox.checked
   const submit = $('submit')
   submit.disabled = true
   try {

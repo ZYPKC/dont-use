@@ -8,6 +8,8 @@ for (const [name, mime] of Object.entries({
   'account.js': 'application/javascript',
   'checkout.js':'application/javascript',
   'book.js': 'application/javascript',
+  'privacy': 'text/html; charset=utf-8',
+  'terms': 'text/html; charset=utf-8',
   'index.html': 'text/html; charset=utf-8',
   'style.css': 'text/css',
   'ride.js': 'application/javascript',

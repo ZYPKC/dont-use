@@ -188,7 +188,7 @@ const jsonReply = (data) =>
     trips: data
       .filter((t) => t.status !== 'setup')
       .map(
-        ({ billing, consent, contactId, refunds, pendingMail, ...trip }) =>
+        ({ billing, consent, smsConsent, contactId, refunds, pendingMail, ...trip }) =>
           trip,
       ),
   })
@@ -513,6 +513,13 @@ async function bookings(env, me, driver, b) {
       tip,
       status: 'setup',
       consent: Date.now(),
+      smsConsent: {
+        optedIn: b.smsOptIn === true,
+        number: '+1' + phone.slice(-10),
+        recordedAt: Date.now(),
+        source: 'https://zypkc.com/book',
+        disclosure: 'ride-sms-v1',
+      },
       paid: false,
       messages: [],
     }

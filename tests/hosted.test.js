@@ -403,6 +403,13 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       args.extra = [{ time: args.time + 86400000, reverse: true }]
     const setup = await call('request', false, {
       ...args,
+      ...(mode === 'paid'
+        ? { smsOptIn: true }
+        : mode === 'cash'
+          ? { smsOptIn: false }
+          : mode === 'series'
+            ? { smsOptIn: 'false' }
+            : {}),
       total: mode === 'series' ? 3360 : 1680,
       authorize: true,
     })
@@ -410,6 +417,18 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
     assert.equal((await call('trips', true)).trips.length, 0)
     const r = await call(decline ? 'trips' : 'confirm')
     assert.equal(r.trips[0].status, 'pending')
+    assert.equal(r.trips[0].smsConsent, undefined)
+    const storedConsent = JSON.parse(
+      db.prepare('SELECT body FROM trips WHERE id=?').get(setup.trip).body,
+    ).smsConsent
+    assert.equal(storedConsent.optedIn, mode === 'paid')
+    assert.equal(
+      storedConsent.number,
+      '+1' + args.phone.replace(/\D/g, '').slice(-10),
+    )
+    assert.equal(storedConsent.disclosure, 'ride-sms-v1')
+    assert.equal(storedConsent.source, 'https://zypkc.com/book')
+    assert.ok(storedConsent.recordedAt > 0)
     assert.equal(charges, 0)
     assert.equal(r.trips[0].billing, undefined)
     assert.ok((await call('status', false, { status: 'approved' })).error)

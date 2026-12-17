@@ -962,3 +962,24 @@ img.brent {
 .receipt summary {cursor:pointer;margin:16px 0}
 .receipt label {display:block;margin:12px 0}
 .receipt button {width:100%}
+#book #smsChoice {
+  background: #292434;
+  border-radius: 14px;
+  color: #f7f3fb;
+  font-size: 14px;
+  line-height: 1.45;
+  padding: 14px;
+  margin: 12px 0;
+}
+#book #smsChoice label { margin: 0; color: inherit }
+#book #smsChoice strong { color:#ffdf89; font-size:15px }
+#book #smsChoice p { margin:9px 0; font-size:13px; color:#e0dae8; line-height:1.5 }
+#book #smsChoice a, .policy a, footer a { color:#ffe39a; text-decoration:underline; text-underline-offset:3px }
+body.policy { background:#17131f; color:#f8f6fb; font:16px/1.6 system-ui,sans-serif }
+.policy main { display:block; margin:auto; max-width:720px; padding:32px 20px 60px }
+.policy h1 { font:800 clamp(28px,6vw,42px)/1.16 system-ui; margin:24px 0 12px; color:white; letter-spacing:-1px }
+.policy h2 { font:700 21px/1.3 system-ui; color:#ffdf89; margin:26px 0 6px }
+.policy p { color:#e2ddea; margin:8px 0 14px; font-size:16px }
+.policy nav { border-bottom:1px solid #484053; padding-bottom:18px; justify-content:space-between }
+.policy nav strong {font-size:21px; color:#ffdf89}
+
