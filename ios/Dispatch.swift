@@ -91,7 +91,7 @@ struct DriverContact: Decodable, Identifiable {
     var id="",name="",phone="",email="",address="",notes="",revision=""
     var number:String { String(phone.filter { $0.isNumber }.suffix(10)) }
 }
-struct ContactList: Decodable {let contacts:[DriverContact]}
+struct ContactList: Decodable {let contacts:[DriverContact];let hidden:[String]?}
 @MainActor
 final class DispatchStore: NSObject, ObservableObject {
     static let shared=DispatchStore()
@@ -106,6 +106,7 @@ final class DispatchStore: NSObject, ObservableObject {
     var tappedPickup:String?
     var visiblePickup:String?
     var departureID:String?
+    @Published var hiddenCustomers=Set<String>()
     @Published var contacts:[DriverContact]=[]
     @Published var contactError=""
     @Published var snapshot: Snapshot?
@@ -299,7 +300,9 @@ final class DispatchStore: NSObject, ObservableObject {
             }
             if op=="gps" || op=="due" {return}
             if contactRequest {
-                contacts=try JSONDecoder().decode(ContactList.self,from:data).contacts
+                let directory=try JSONDecoder().decode(ContactList.self,from:data)
+                contacts=directory.contacts
+                hiddenCustomers=Set(directory.hidden ?? [])
             } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout","closePayment","editPrice","markPaid","refund","chargeSaved"].contains(op) {
                 trips=try JSONDecoder().decode(TripList.self,from:data).trips.sorted{$0.time<$1.time}
                 tripsLoaded=true

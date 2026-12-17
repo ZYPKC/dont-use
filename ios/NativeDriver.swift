@@ -778,6 +778,79 @@ private struct RiderAccounts:View {
         }catch{store.error=error.localizedDescription;warning=error.localizedDescription}
     }
 }
+private struct CustomerRemoval:View {
+    let customer:DriverContact
+    let close:()->Void
+    @EnvironmentObject var store:DispatchStore
+    @State private var accounts:[RegisteredRider]=[]
+    @State private var selected:RegisteredRider?
+    @State private var removing=false
+    @State private var working=false
+    @State private var warning=""
+    @State private var success=""
+    var body:some View {
+        Section("Manage customer"){
+            ForEach(accounts){rider in
+                VStack(alignment:.leading,spacing:6){
+                    Text(rider.name+" · "+rider.email).font(.subheadline)
+                    Button("Delete Account",role:.destructive){selected=rider}.buttonStyle(.borderless)
+                }
+            }
+            Button(customer.id.hasPrefix("trip-") ? "Remove from Customers":"Delete Contact",role:.destructive){removing=true}
+            if working {ProgressView()}
+            if !warning.isEmpty {Text(warning).foregroundStyle(.orange);Button("Refresh"){Task{await lookup()}}}
+            if !success.isEmpty {Text(success).foregroundStyle(.green)}
+        }.disabled(working)
+        .task(id:customer.number){await lookup()}
+        .alert("Delete rider account?",isPresented:Binding(get:{selected != nil},set:{if !$0 {selected=nil}}),presenting:selected){rider in
+            Button("Delete Account",role:.destructive){Task{await remove(rider)}}
+            Button("Cancel",role:.cancel){}
+        } message:{rider in
+            Text("\(rider.name)\n\(rider.email)\n\(rider.phone.usPhone)\n\nDeletes the login, saved music and account card links. Separate contacts and transaction history remain.")
+        }
+        .alert("Remove \(customer.name) from Customers?",isPresented:$removing){
+            Button("Remove",role:.destructive){Task{await remove(nil)}}
+            Button("Cancel",role:.cancel){}
+        } message:{
+            Text("Removes the driver contact and its saved card links. Rider logins, ride history and payment records are kept.")
+        }
+    }
+    private func lookup() async {
+        working=true;warning="";accounts=[]
+        defer{working=false}
+        do {
+            var after=""
+            var found=[RegisteredRider]()
+            repeat {
+                let page=try await store.dispatchRequest("riderAccounts",["after":after],as:RegisteredPage.self)
+                found.append(contentsOf:page.accounts.filter{String($0.phone.suffix(10))==customer.number})
+                guard page.accounts.count==100,let last=page.accounts.last else{break}
+                after=last.id
+            }while !Task.isCancelled
+            if !Task.isCancelled {accounts=found}
+        } catch {warning=error.localizedDescription}
+    }
+    private func remove(_ rider:RegisteredRider?) async {
+        guard !working else{return}
+        working=true;warning="";success=""
+        defer{working=false}
+        do {
+            if let rider {
+                _ = try await store.dispatchRequest("deleteAccount",["account":rider.id,"revision":rider.revision],as:[String:Bool].self)
+                accounts.removeAll{$0.id==rider.id}
+                success="Rider account deleted."
+            } else {
+                var fields=["phone":customer.number]
+                if customer.id.hasPrefix("trip-"){fields["trip"]=String(customer.id.dropFirst(5))}
+                else {fields["id"]=customer.id;fields["revision"]=customer.revision}
+                _ = try await store.dispatchRequest("deleteContact",fields,as:[String:Bool].self)
+                store.hiddenCustomers.insert(customer.number)
+                store.contacts.removeAll{$0.id==customer.id}
+                close()
+            }
+        } catch {warning=error.localizedDescription}
+    }
+}
 struct PeopleView: View {
     @EnvironmentObject var store:DispatchStore
     @State private var editing:DriverContact?
@@ -786,7 +859,7 @@ struct PeopleView: View {
         var byPhone=[String:DriverContact]()
         for t in store.trips where !t.phone.isEmpty {
             let item=DriverContact(id:"trip-"+t.id,name:t.name,phone:t.phone,email:t.email)
-            byPhone[item.number]=item
+            if !store.hiddenCustomers.contains(item.number) || !["completed","canceled","declined","expired"].contains(t.status) {byPhone[item.number]=item}
         }
         for saved in store.contacts {byPhone[saved.number]=saved}
         return byPhone.values.filter { c in
@@ -820,6 +893,7 @@ struct PeopleView: View {
     }
 }
 struct CustomerProfile:View {
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var store:DispatchStore
     let original:DriverContact
     @State private var editing:DriverContact?
@@ -851,6 +925,7 @@ struct CustomerProfile:View {
                     }
                 }
             }
+            CustomerRemoval(customer:c){dismiss()}
         }.driverSurface().navigationTitle(c.name).navigationBarTitleDisplayMode(.inline)
          .toolbar{ToolbarItem(placement:.topBarTrailing){Button(c.revision.isEmpty ? "Save contact":"Edit"){editing=c}}}
          .sheet(item:$editing){item in ContactEditor(item:item).environmentObject(store)}

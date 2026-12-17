@@ -491,6 +491,10 @@ async function serve(req, env) {
     return outsideStripe(env, b)
   }
   if (op === 'transactions') return transactions(env, me, driver, b)
+  if (op === 'deleteContact') {
+    guard(driver)
+    return removeCustomer(db, b)
+  }
   if (op === 'contacts' || op === 'saveContact') {
     guard(driver)
     return contacts(db, b)

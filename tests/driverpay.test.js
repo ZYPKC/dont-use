@@ -215,9 +215,9 @@ test('Driver saved cards, pickup payment, early start and outside charges', asyn
   const active = (await call('status', start)).trips[0]
   assert.equal(active.status, 'riding')
   assert.ok(active.startedAt < ride.time)
-  await call('rideWallets',{trip},false,400)
-  assert.equal((await call('rideWallets',{trip})).accounts[0].id,account)
-  await call('chargeSaved',charge,true,400)
+  await call('rideWallets', { trip }, false, 400)
+  assert.equal((await call('rideWallets', { trip })).accounts[0].id, account)
+  await call('chargeSaved', charge, true, 400)
   await call('driverRemoveCard', charge)
   assert.equal((await call('driverCards', { account })).cards.length, 0)
   const contact = (await call('saveContact', user)).contacts[0]
@@ -268,4 +268,18 @@ test('Driver saved cards, pickup payment, early start and outside charges', asyn
     (await call('stripeReturn', { ...ref, base: 200, cents: 1000 })).refunded,
     1200,
   )
+
+  const removal = { id: contact.id, phone, revision: contact.revision }
+  await call('deleteContact', removal, false, 400)
+  await call('deleteContact', removal, true, 400)
+  db.exec("UPDATE trips SET body=json_set(body,'$.status','completed')")
+  await call('deleteContact', { ...removal, revision: 'bad' }, true, 400)
+  assert.ok((await call('deleteContact', removal)).ok)
+  const directory = await call('contacts')
+  assert.deepEqual(directory.hidden, [phone])
+  assert.equal(directory.contacts.length, 0)
+  assert.equal((await call('stripeLinked', ref)).items.length, 1)
+  assert.equal((await call('riderAccounts')).accounts.length, 1)
+  assert.equal((await call('trips')).trips.length, 2)
+  assert.equal((await call('saveContact', user)).hidden.length, 0)
 })

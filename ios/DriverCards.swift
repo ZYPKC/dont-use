@@ -1,5 +1,5 @@
 import SwiftUI
-import StripePaymentSheet
+import StripePayments
 
 func rideMoney(_ cents:Int)->String {
     (Double(cents)/100).formatted(.currency(code:"USD").locale(Locale(identifier:"en_US")))
@@ -186,7 +186,7 @@ private struct CardList:Decodable {let cards:[StoredCard]}
 private struct WalletOwner:Decodable,Identifiable {let id,name,email,phone:String}
 private struct WalletList:Decodable {let accounts:[WalletOwner]}
 
-// Stripe presents and handles all card fields. Only the setup ID returns to the account API.
+// The account API receives the setup reference after Stripe confirms it.
 private struct CardEntry:View {
     @EnvironmentObject var store:DispatchStore
     let account:String?
@@ -195,7 +195,8 @@ private struct CardEntry:View {
     var saved:()->Void = {}
     @State private var target:String?
     @State private var confirmation=""
-    @State private var sheet:PaymentSheet?
+    var riderName:String=""
+    @State private var clientSecret=""
     @State private var present=false
     @State private var busy=false
     @State private var retrySetup:String?
@@ -211,11 +212,9 @@ private struct CardEntry:View {
             if !confirmation.isEmpty {Label(confirmation,systemImage:"checkmark.circle.fill").font(.subheadline).foregroundStyle(.green)}
             if busy {ProgressView()}
             if !issue.isEmpty {Text(issue).font(.footnote).foregroundStyle(.orange)}
-        }.background {
-            if let sheet {
-                Color.clear.paymentSheet(isPresented:$present,paymentSheet:sheet,onCompletion:finish)
-                    .onAppear{present=true}
-            }
+        }.fullScreenCover(isPresented:$present,onDismiss:{clientSecret=""}){
+            CardForm(secret:clientSecret,rider:trip?.name ?? contact?.name ?? riderName,amount:trip?.amount,finish:finish)
+                .interactiveDismissDisabled()
         }
     }
     @MainActor private func begin() async {
@@ -237,15 +236,9 @@ private struct CardEntry:View {
             } else {busy=false;return}
             guard let secret=result.secret,target==nil || result.setup != nil else{throw URLError(.badServerResponse)}
             STPAPIClient.shared.publishableKey=result.pk
-            var config=PaymentSheet.Configuration()
-            config.merchantDisplayName="ZYPKC"
-            if let setup=result.setup {
-                setupID=setup
-                config.primaryButtonLabel="Save Card"
-                sheet=PaymentSheet(setupIntentClientSecret:secret,configuration:config)
-            } else {
-                sheet=PaymentSheet(paymentIntentClientSecret:secret,configuration:config)
-            }
+            clientSecret=secret
+            setupID=result.setup ?? ""
+            present=true
         } catch {
             issue=error.localizedDescription
             if trip != nil {await store.call("trips")}
@@ -292,12 +285,11 @@ private struct CardEntry:View {
         } catch {retrySetup=id;issue=error.localizedDescription}
         busy=false
     }
-    @MainActor private func finish(_ result:PaymentSheetResult){
+    @MainActor private func finish(_ result:STPPaymentHandlerActionStatus){
         present=false
-        sheet=nil
         Task {
             switch result {
-            case .completed:
+            case .succeeded:
                 if let trip {
                     await store.call("checkPayment",["trip":trip.id])
                     if !store.trips.contains(where:{$0.id==trip.id && $0.paid}) {
@@ -337,7 +329,7 @@ struct RiderCards:View {
     var body:some View {
         List {
             Section(name){
-                CardEntry(account:account,trip:nil){Task{await load()}}
+                CardEntry(account:account,trip:nil,saved:{Task{await load()}},riderName:name)
                 Text("Stripe saves this card for future rides. Saving alone won’t charge it.").font(.footnote).foregroundStyle(.secondary)
                 if busy {ProgressView()}
                 if !issue.isEmpty {Text(issue).foregroundStyle(.orange)}

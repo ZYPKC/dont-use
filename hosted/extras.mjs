@@ -1,3 +1,67 @@
+async function removeCustomer(db, b) {
+  const phone = String(b.phone || '')
+  guard(/^\d{10}$/.test(phone), 'Check the customer phone number.')
+  const contact = await db
+    .prepare('SELECT id,body FROM driver_contacts WHERE phone=?')
+    .bind(phone)
+    .first()
+  const id = contact?.id || ''
+  if (contact) {
+    guard(
+      b.id === id &&
+        !!b.revision &&
+        JSON.parse(contact.body).revision === b.revision,
+      'Customer changed. Refresh and retry.',
+    )
+  } else {
+    const trip = await db
+      .prepare('SELECT body FROM trips WHERE id=?')
+      .bind(b.trip || '')
+      .first()
+    guard(
+      trip && JSON.parse(trip.body).phone.slice(-10) === phone && !b.id,
+      'Refresh Customers first.',
+    )
+  }
+  // Only the matching snapshot can authorize the remaining statements in the batch.
+  const key = 'hiddenCustomer:' + phone,
+    marker = uid()
+  const won = 'EXISTS(SELECT 1 FROM profiles WHERE id=? AND body=?)'
+  const result = await db.batch([
+    db
+      .prepare(
+        `INSERT OR REPLACE INTO profiles(id,body)
+      SELECT ?,? WHERE COALESCE((SELECT body FROM driver_contacts WHERE phone=?),'')=?
+      AND NOT EXISTS(SELECT 1 FROM trips WHERE
+      (substr(json_extract(body,'$.phone'),-10)=? OR json_extract(body,'$.contactId')=?)
+      AND (json_extract(body,'$.status') NOT IN ('completed','declined','expired','canceled')
+       OR json_extract(body,'$.refundRequest') IS NOT NULL OR json_extract(body,'$.refundStatus')='pending'))`,
+      )
+      .bind(key, marker, phone, contact?.body || '', phone, id),
+    db
+      .prepare('DELETE FROM driver_contacts WHERE id=? AND ' + won)
+      .bind(id, key, marker),
+    db
+      .prepare('DELETE FROM profiles WHERE id IN (?,?) AND ' + won)
+      .bind('cards:contact:' + id, 'billing:contact:' + id, key, marker),
+    db
+      .prepare(
+        'UPDATE linked_charges SET customer=? WHERE customer=? AND ' + won,
+      )
+      .bind('tel:' + phone, id, key, marker),
+    db
+      .prepare(
+        "UPDATE trips SET body=json_remove(body,'$.contactId') WHERE json_extract(body,'$.contactId')=? AND " +
+          won,
+      )
+      .bind(id, key, marker),
+  ])
+  guard(
+    result[0].meta.changes === 1,
+    'Complete open rides and refunds first, then refresh Customers.',
+  )
+  return answer({ ok: true })
+}
 async function contacts(db, b) {
   if (b.op === 'saveContact') {
     const phone = clean(b.phone, 32)
@@ -46,6 +110,10 @@ async function contacts(db, b) {
       .prepare('UPDATE linked_charges SET customer=? WHERE customer IN (?,?)')
       .bind(item.id, 'tel:' + item.phone, 'tel:' + (oldPhone || item.phone))
       .run()
+    await db
+      .prepare('DELETE FROM profiles WHERE id=?')
+      .bind('hiddenCustomer:' + phone)
+      .run()
     // Preserve history when the driver edits the customer's phone number.
     await db
       .prepare(
@@ -59,7 +127,15 @@ async function contacts(db, b) {
       "SELECT body FROM driver_contacts ORDER BY json_extract(body,'$.name') COLLATE NOCASE",
     )
     .all()
-  return answer({ contacts: rows.results.map((x) => JSON.parse(x.body)) })
+  const hidden = await db
+    .prepare(
+      "SELECT substr(id,16) AS phone FROM profiles WHERE id LIKE 'hiddenCustomer:%'",
+    )
+    .all()
+  return answer({
+    contacts: rows.results.map((x) => JSON.parse(x.body)),
+    hidden: hidden.results.map((r) => r.phone),
+  })
 }
 const day = (n) =>
   new Intl.DateTimeFormat('en-CA', {
