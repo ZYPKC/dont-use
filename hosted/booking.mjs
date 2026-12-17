@@ -71,11 +71,126 @@ const price = (meters) => {
     ]
   )
 }
+// Only committed cancellations and refunds trigger mail. Keep failed attempts
+// with the ride and reuse the same Resend key during its deduplication window.
+function queueNotice(env, before, trip) {
+  if (
+    !env.RESEND_API_KEY ||
+    !env.RESEND_FROM ||
+    !/^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/.test(trip.email || '')
+  )
+    return
+  const canceled = trip.status === 'canceled' && before.status !== 'canceled'
+  const amount = (trip.refunded || 0) - (before.refunded || 0)
+  if (!canceled && amount <= 0) return
+  trip.pendingMail = (trip.pendingMail || []).filter(
+    (event) =>
+      event.attempts < 10 && event.created >= Date.now() - 23 * 3600000,
+  )
+  trip.pendingMail.push({
+    key:
+      'ride-' +
+      trip.id +
+      '-' +
+      (canceled ? 'cancel' : 'refund') +
+      '-' +
+      (trip.refunded || 0),
+    created: Date.now(),
+    pickup: trip.time,
+    canceled,
+    amount,
+    status: trip.refundStatus,
+    attempts: 0,
+  })
+}
+async function deliverNotice(env, original) {
+  const trip = JSON.parse(original)
+  const event = trip.pendingMail?.[0]
+  if (
+    !event ||
+    !env.RESEND_API_KEY ||
+    !env.RESEND_FROM ||
+    event.retryAt > Date.now()
+  )
+    return original
+  if (event.created < Date.now() - 23 * 3600000 || event.attempts >= 10)
+    return original
+  const when = new Intl.DateTimeFormat('en-US', {
+    dateStyle: 'long',
+    timeStyle: 'short',
+    timeZone: 'America/Chicago',
+  }).format(new Date(event.pickup))
+  const subject = event.canceled
+    ? 'Your ZYPKC ride was canceled'
+    : 'ZYPKC ride refund'
+  const lines = [
+    'ZYPKC · Driver Brent',
+    '',
+    event.canceled
+      ? 'Your ride scheduled for ' + when + ' Central was canceled.'
+      : 'Ride scheduled for ' + when + ' Central.',
+  ]
+  if (event.amount > 0) {
+    const value = '$' + (event.amount / 100).toFixed(2)
+    lines.push(
+      event.status === 'pending'
+        ? 'Your ' + value + ' refund is pending.'
+        : event.status === 'succeeded'
+          ? 'A ' + value + ' refund was issued to your original payment method.'
+          : 'Refund recorded: ' + value + '.',
+    )
+  }
+  lines.push('', 'View your rides at https://zypkc.com/book')
+  try {
+    const result = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(4000),
+      headers: {
+        Authorization: 'Bearer ' + env.RESEND_API_KEY,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': event.key,
+      },
+      body: JSON.stringify({
+        from: 'ZYPKC <' + env.RESEND_FROM + '>',
+        to: [trip.email],
+        subject,
+        text: lines.join('\n'),
+      }),
+    })
+    if (!result.ok || !(await result.json()).id) throw Error('Not accepted')
+    trip.pendingMail.shift()
+    if (!trip.pendingMail.length) delete trip.pendingMail
+  } catch {
+    event.attempts++
+    event.retryAt =
+      Date.now() + Math.min(3600000, 60000 * 2 ** (event.attempts - 1))
+  }
+  const body = JSON.stringify(trip)
+  const saved = await env.DB.prepare(
+    'UPDATE trips SET body=? WHERE id=? AND body=?',
+  )
+    .bind(body, trip.id, original)
+    .run()
+  return saved.meta.changes ? body : original
+}
+async function retryNotices(env) {
+  if (!env.RESEND_API_KEY || !env.RESEND_FROM) return
+  const rows = await env.DB.prepare(
+    "SELECT body FROM trips WHERE json_extract(body,'$.pendingMail[0].created')>=? AND coalesce(json_extract(body,'$.pendingMail[0].retryAt'),0)<=? AND json_extract(body,'$.pendingMail[0].attempts')<10 LIMIT 2",
+  )
+    .bind(Date.now() - 23 * 3600000, Date.now())
+    .all()
+  for (const row of rows.results) await deliverNotice(env, row.body)
+}
 const jsonReply = (data) =>
   answer({
     trips: data
       .filter((t) => t.status !== 'setup')
-      .map(({ billing, consent, contactId, refunds, ...trip }) => trip),
+      .map(
+        ({ billing, consent, contactId, refunds, pendingMail, ...trip }) =>
+          trip,
+      ),
   })
 async function bookings(env, me, driver, b) {
   const db = env.DB
@@ -438,6 +553,7 @@ async function bookings(env, me, driver, b) {
   }
   let original = row.body
   async function write() {
+    queueNotice(env, JSON.parse(original), t)
     const body = JSON.stringify(t)
     if (
       ['approved', 'charging'].includes(t.status) &&
@@ -470,6 +586,10 @@ async function bookings(env, me, driver, b) {
       .run()
     guard(saved.meta.changes, 'Ride changed. Refresh and try again.')
     original = body
+    if (t.pendingMail?.length) {
+      original = await deliverNotice(env, body).catch(() => body)
+      t.pendingMail = JSON.parse(original).pendingMail
+    }
   }
   if (b.op === 'editPrice') {
     guard(

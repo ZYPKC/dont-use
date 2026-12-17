@@ -36,7 +36,13 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       pi,
       charges = 0,
       refunds = 0
+    const mail = []
     const mock = async (url, o) => {
+      if (url === 'https://api.resend.com/emails') {
+        mail.push({ ...JSON.parse(o.body), key: o.headers['Idempotency-Key'] })
+        if (mail.length === 1) return Response.json({}, { status: 503 })
+        return Response.json({ id: 'mail-test' })
+      }
       const p = new URL(url).pathname,
         data = Object.fromEntries(new URLSearchParams(o.body))
       const ok = (x) => Response.json({ livemode: true, ...x })
@@ -133,10 +139,23 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       .join('\n')
       .replace('export default {', 'return {')
     let clock = Date.parse('2027-01-02T18:00:00Z')
-    const app = Function('fetch', 'Date', code)(mock, { now: () => clock })
+    const app = Function(
+      'fetch',
+      'Date',
+      code,
+    )(
+      mock,
+      class extends Date {
+        static now() {
+          return clock
+        }
+      },
+    )
     const env = {
       DB,
       STRIPE_SECRET: 'fake',
+      RESEND_API_KEY: 'fake',
+      RESEND_FROM: 'rides@example.org',
       DRIVER_DIGEST: require('crypto')
         .createHash('sha256')
         .update('private')
@@ -354,6 +373,9 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
         200,
       )
       assert.equal(charges + refunds, 0)
+      assert.equal(mail.length, 1)
+      assert.match(mail[0].text, /Refund recorded/)
+      mail.length = 0
       db.prepare('DELETE FROM trips WHERE id=?').run(trip)
     }
     const estimate = await call('estimate', false, args)
@@ -458,8 +480,17 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       const part = { cents: 200, base: 0, reason: 'Fare correction' }
       assert.ok((await call('refund', false, part)).error)
       assert.ok((await call('refund', true, { cents: 2000, base: 0 })).error)
+      assert.equal(mail.length, 0)
       const updated = await call('refund', true, part)
       assert.equal(updated.trips[0].refunded, 200)
+      assert.equal(updated.trips[0].pendingMail, undefined)
+      assert.equal(mail.length, 1)
+      clock += 61000
+      await call('due', true)
+      assert.equal(mail.length, 2)
+      assert.deepEqual(mail[0], mail[1])
+      assert.match(mail[0].text, /\$2\.00/)
+      assert.deepEqual(mail[0].to, [t.email])
       const ledger = (await call('transactions')).entries[0]
       assert.equal(ledger.paid - ledger.refunded, 1480)
       assert.equal(ledger.refunds[0].reason, 'Fare correction')
@@ -492,6 +523,10 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       assert.equal(refunds, 1)
       await call('cancel')
       await call('cancel')
+      assert.equal(mail.length, 3)
+      assert.match(mail[2].text, /canceled/)
+      assert.match(mail[2].text, /\$14\.80/)
+      assert.notEqual(mail[2].key, mail[0].key)
       assert.equal(refunds, 2)
       const canceled = (await call('transactions')).entries[0]
       assert.equal(canceled.refunds.length, 2)

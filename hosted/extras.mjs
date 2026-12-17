@@ -249,6 +249,7 @@ async function runDue(env) {
       failed++
     }
   }
+  await retryNotices(env).catch(()=>{})
   return answer({ done, failed })
 }
 async function contactFor(db, phone) {
