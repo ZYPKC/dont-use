@@ -148,22 +148,34 @@ struct RideMap:View {
     let trip:Pickup
     var navigating=false
     var stop=0
+    @State private var pickupTarget:CLLocationCoordinate2D?
     @State private var line:RideLine?
     @State private var error=""
     @State private var retry=0
     var body:some View {
         ZStack {
             Color.panel
-            if let line {
+            if trip.status=="approved",store.departureID==trip.id,let point=store.approachTarget {
+                Map(interactionModes:[.pan,.zoom]) {
+                    UserAnnotation()
+                    Marker("Pickup",systemImage:"figure.wave",coordinate:point).tint(.green)
+                    if let route=store.approachRoute {
+                        MapPolyline(route.polyline).stroke(Color.brandGold,lineWidth:6)
+                    }
+                }.mapControls {MapUserLocationButton();MapCompass()}
+                 .id(store.approachRoute.map { ObjectIdentifier($0) })
+            } else if trip.status=="on the way",let point=pickupTarget {
+                RoadGuidance(target:point,label:"Pickup").id("pickup"+trip.id)
+            } else if let line, trip.status != "on the way" {
                 if navigating {
                     let destinations=line.legs.compactMap{$0.last}
-                    if trip.status=="on the way",let start=line.legs.first?.first {
-                        RoadGuidance(target:start,label:"Pickup",overview:line).id("pickup"+trip.id)
-                    } else if destinations.indices.contains(stop) {
+                    if destinations.indices.contains(stop) {
                         RoadGuidance(target:destinations[stop],label:stop<trip.stops.count ? "Stop \(stop+1)" : "Drop-off")
                             .id(trip.id+String(stop))
                     }
                 } else {RouteDrawing(line:line)}
+            } else if trip.status=="approved" && store.upcoming?.id==trip.id {
+                Map(initialPosition:.userLocation(fallback:.automatic)) {UserAnnotation()}
             } else if !error.isEmpty {
                 VStack(spacing:12){
                     Text(error).font(.callout).multilineTextAlignment(.center)
@@ -171,9 +183,17 @@ struct RideMap:View {
                 }.padding()
             } else {ProgressView("Loading route…")}
         }
-        .task(id:trip.id+String(retry)){
+        .task(id:trip.id+trip.status+trip.from+String(retry)){
             error="";line=nil
             do {
+                if trip.status=="on the way" {
+                    let point=try await store.pickupPoint(trip)
+                    guard !Task.isCancelled else{return}
+                    pickupTarget=point
+                    return
+                }
+                pickupTarget=nil
+                if trip.status=="approved" && store.upcoming?.id==trip.id {return}
                 try await Task.sleep(for:.milliseconds(180))
                 let result=try await store.dispatchRequest("rideRoute",["trip":trip.id],as:RideLine.self)
                 guard !Task.isCancelled else{return}
@@ -188,8 +208,6 @@ struct RideMap:View {
 struct RoadGuidance:View {
     let target:CLLocationCoordinate2D
     let label:String
-    var overview:RideLine?=nil
-    @State private var nearPickup=false
     @State private var route:MKRoute?
     @State private var notice=""
     @State private var camera:MapCameraPosition = .userLocation(followsHeading:true,fallback:.automatic)
@@ -197,18 +215,12 @@ struct RoadGuidance:View {
     @State private var distance=0.0
     private var turns:[MKRoute.Step] {route?.steps.filter{!$0.instructions.isEmpty && $0.polyline.pointCount>1} ?? []}
     var body:some View {
-        Group {
-        if nearPickup,let overview {
-            RouteDrawing(line:overview)
-        } else {
         Map(position:$camera) {
             UserAnnotation()
             Marker(label,coordinate:target).tint(.red)
             if let route {MapPolyline(route.polyline).stroke(Color.brandGold,lineWidth:6)}
         }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll))
          .mapControls {MapUserLocationButton();MapCompass()}.safeAreaPadding(.top,110)
-        }
-        }
          .overlay(alignment:.top){
             VStack(alignment:.leading,spacing:3){
                 if !notice.isEmpty {Text(notice).font(.callout)}
@@ -253,12 +265,11 @@ struct RoadGuidance:View {
             if let fix=gps.location,fix.horizontalAccuracy>=0,fix.horizontalAccuracy<65,abs(fix.timestamp.timeIntervalSinceNow)<12 {
                 let match=closest(fix)
                 if fix.distance(from:CLLocation(latitude:target.latitude,longitude:target.longitude))<25 {
-                    nearPickup=overview != nil
-                    notice=nearPickup ? "At pickup · Ride overview" : "Near "+label
+                    notice=label=="Pickup" ? "Near pickup · Tap Arrived when parked" : "Near "+label
                 } else if let match,match.offset<55 {
-                    nearPickup=false;notice="";stepIndex=match.index;distance=match.remaining
+                    notice="";stepIndex=match.index;distance=match.remaining
                 } else if Date().timeIntervalSince(lastRequest)>12 {
-                    nearPickup=false;notice=route==nil ? "Finding route…" : "Updating route…"
+                    notice=route==nil ? "Finding route…" : "Updating route…"
                     lastRequest=Date()
                     let request=MKDirections.Request()
                     request.source=MKMapItem(placemark:MKPlacemark(coordinate:fix.coordinate))
@@ -269,7 +280,7 @@ struct RoadGuidance:View {
                         if route==nil {notice="Directions unavailable. Retrying…"}
                     } catch {notice="Directions unavailable. Retrying…"}
                 } else if route != nil {notice="Checking route…"}
-            } else {nearPickup=false;notice=gps.authorizationStatus == .denied ? "Enable Location in Settings." : "Waiting for GPS…"}
+            } else {notice=gps.authorizationStatus == .denied ? "Enable Location in Settings." : "Waiting for GPS…"}
             do {try await Task.sleep(for:.seconds(1))} catch {return}
         }
     }

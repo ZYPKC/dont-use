@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import MapKit
 import MediaPlayer
 import MusicKit
 import Security
@@ -95,6 +96,8 @@ final class DispatchStore: NSObject, ObservableObject {
     static let shared=DispatchStore()
     @Published var pickupScreen:PickupPresentation?
     @Published var departureDate:Date?
+    @Published var approachRoute:MKRoute?
+    @Published var approachTarget:CLLocationCoordinate2D?
     @Published var departureText=""
     @Published var alertWarning=""
     @Published var tripsLoaded=false

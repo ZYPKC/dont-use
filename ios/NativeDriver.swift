@@ -222,7 +222,16 @@ struct CarView: View {
                         if let ride=pickup ?? store.upcoming {
                             NavigationLink(destination:TripScreen(id:ride.id)){
                                 HStack {
-                                    Label("Next ride",systemImage:"clock").foregroundStyle(.secondary)
+                                    VStack(alignment:.leading,spacing:3){
+                                        Label(pickup==nil ? "Next ride" : "Pickup",systemImage:"clock").foregroundStyle(.secondary)
+                                        if pickup==nil,store.departureID==ride.id {
+                                            TimelineView(.periodic(from:.now,by:10)){clock in
+                                                Text((store.departureDate ?? .distantFuture)<=clock.date ? "Leave now" : store.departureText)
+                                                    .font(.subheadline.bold()).foregroundStyle(Color.brandGold)
+                                            }
+                                            if !store.alertWarning.isEmpty {Text(store.alertWarning).font(.caption)}
+                                        }
+                                    }.padding(.vertical,6)
                                     Spacer()
                                     Text(ride.date,style:.time).font(.headline.monospacedDigit())
                                     Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)

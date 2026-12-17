@@ -13,6 +13,19 @@ extension DispatchStore: UNUserNotificationCenterDelegate {
         tappedPickup=id
         presentIfReady()
     }
+    func pickupPoint(_ trip:Pickup) async throws -> CLLocationCoordinate2D {
+        if departureID==trip.id,let target=approachTarget {return target}
+        let query=MKLocalSearch.Request()
+        query.naturalLanguageQuery=trip.from
+        query.resultTypes=[.address,.pointOfInterest]
+        if let response=try? await MKLocalSearch(request:query).start(),
+           response.mapItems.count==1,let point=response.mapItems.first?.placemark.coordinate,
+           CLLocationCoordinate2DIsValid(point) {return point}
+        try Task.checkCancellation()
+        let line=try await dispatchRequest("rideRoute",["trip":trip.id],as:RideLine.self)
+        guard let point=line.legs.first?.first else {throw URLError(.badServerResponse)}
+        return point
+    }
     var upcoming:Pickup? {
         trips.first{$0.status=="approved" && $0.date.timeIntervalSinceNow > -900}
     }
@@ -42,7 +55,7 @@ extension DispatchStore: UNUserNotificationCenterDelegate {
     private func notifyPickup(_ ride:Pickup,at date:Date,estimated:Bool) async throws {
         let content=UNMutableNotificationContent()
         content.title=estimated ? "Time to leave for pickup" : "Check your pickup route"
-        content.body="Pickup at "+ride.date.formatted(date:.omitted,time:.shortened)+". Tap to open the ride."
+        content.body="Pickup at "+ride.date.formatted(date:.omitted,time:.shortened)+". "+(estimated ? "Tap for directions to pickup." : "Open ZYPKC to check drive time.")
         content.sound = .default
         content.userInfo=["pickup":ride.id]
         let trigger=UNTimeIntervalNotificationTrigger(timeInterval:max(1,date.timeIntervalSinceNow),repeats:false)
@@ -52,6 +65,8 @@ extension DispatchStore: UNUserNotificationCenterDelegate {
         guard connected,tripsLoaded else{return}
         let key=departureKey
         clearPickupAlert()
+        approachRoute=nil
+        approachTarget=nil
         departureID=upcoming?.id
         departureDate=nil
         departureText=""
@@ -62,7 +77,8 @@ extension DispatchStore: UNUserNotificationCenterDelegate {
         guard !Task.isCancelled,key==departureKey else{return}
         if !authorized {alertWarning="Enable notifications for pickup alerts."}
         let gps=CLLocationManager()
-        gps.desiredAccuracy=kCLLocationAccuracyHundredMeters
+        gps.desiredAccuracy=kCLLocationAccuracyNearestTenMeters
+        gps.pausesLocationUpdatesAutomatically=false
         gps.activityType = .automotiveNavigation
         gps.showsBackgroundLocationIndicator=true
         defer {gps.stopUpdatingLocation()}
@@ -84,32 +100,39 @@ extension DispatchStore: UNUserNotificationCenterDelegate {
                 tracking=true
             }
             if !enabled {departureText="Allow location to calculate departure."}
-            else if let fix=gps.location,fix.horizontalAccuracy>=0,fix.horizontalAccuracy<=200,abs(fix.timestamp.timeIntervalSinceNow)<120 {
-                let moved=(lastFix?.distance(from:fix) ?? 0)>800
+            else if let fix=gps.location,fix.horizontalAccuracy>=0,fix.horizontalAccuracy<=80,abs(fix.timestamp.timeIntervalSinceNow)<45 {
+                let moved=(lastFix?.distance(from:fix) ?? 0)>400
                 if Date()>=refresh || (moved && Date().timeIntervalSince(lastFix?.timestamp ?? .distantPast)>30) {
                     refresh=Date().addingTimeInterval(30)
                     lastFix=fix
                     do {
                         if target==nil {
-                            let line=try await dispatchRequest("rideRoute",["trip":ride.id],as:RideLine.self)
-                            target=line.legs.first?.first
+                            target=try await pickupPoint(ride)
+                            guard !Task.isCancelled,key==departureKey else{return}
+                            approachTarget=target
                         }
                         guard let target else{throw URLError(.badServerResponse)}
                         let request=MKDirections.Request()
                         request.source=MKMapItem(placemark:MKPlacemark(coordinate:fix.coordinate))
                         request.destination=MKMapItem(placemark:MKPlacemark(coordinate:target))
                         request.transportType = .automobile
+                        request.departureDate=Date()
                         let duration:Double
+                        var approach:MKRoute?
                         if fix.distance(from:CLLocation(latitude:target.latitude,longitude:target.longitude))<40 {
                             duration=0
                         } else {
-                            duration=try await MKDirections(request:request).calculateETA().expectedTravelTime
+                            guard let route=try await MKDirections(request:request).calculate().routes.first,route.expectedTravelTime>0 else {throw URLError(.badServerResponse)}
+                            approach=route
+                            duration=route.expectedTravelTime
                         }
                         guard !Task.isCancelled,key==departureKey else{return}
-                        let leave=ride.date.addingTimeInterval(-duration-Double(bufferMinutes)*60)
+                        approachRoute=approach
+                        let minutes=Int(ceil(duration/60))
+                        let leave=ride.date.addingTimeInterval(-Double(minutes+bufferMinutes)*60)
                         departureDate=leave
-                        departureText="Leave by "+leave.formatted(date:.omitted,time:.shortened)+" · "+String(Int(ceil(duration/60)))+" min drive"
-                        refresh=Date().addingTimeInterval(leave.timeIntervalSinceNow>3600 ? 300 : 60)
+                        departureText=duration==0 ? "Near pickup" : "Leave by "+leave.formatted(date:.omitted,time:.shortened)+" · "+String(minutes)+" min drive"
+                        refresh=Date().addingTimeInterval(leave.timeIntervalSinceNow>3600 ? 300 : (leave.timeIntervalSinceNow>900 ? 60 : 30))
                         let changed=scheduled.map{$0>Date() && abs($0.timeIntervalSince(leave))>5} ?? true
                         if authorized && (fallback || changed) {
                             try await notifyPickup(ride,at:leave,estimated:true)
@@ -118,11 +141,11 @@ extension DispatchStore: UNUserNotificationCenterDelegate {
                         }
                     } catch {
                         guard !Task.isCancelled,key==departureKey else{return}
-                        if departureDate==nil {departureText="Unable to estimate drive time. Retrying…"}
-                        else if scheduled==nil {alertWarning="Pickup alert unavailable."}
+                        departureText=departureDate==nil ? "Unable to estimate drive time. Retrying…" : "Updating pickup estimate…"
+                        if authorized && scheduled==nil && departureDate != nil {alertWarning="Pickup alert unavailable."}
                     }
                 }
-            } else if departureDate==nil {departureText="Waiting for GPS…"}
+            } else {departureText="Waiting for current GPS…";refresh = .distantPast}
             if authorized && scheduled==nil && Date()>=fallbackAfter {
                 let check=ride.date.addingTimeInterval(-3600)
                 do {try await notifyPickup(ride,at:check,estimated:false);scheduled=check;fallback=true}
