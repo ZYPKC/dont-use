@@ -133,7 +133,7 @@ struct RouteDrawing:View {
         let points=legs.flatMap{$0}
         Map(interactionModes:[.pan,.zoom]) {
             MapPolyline(coordinates:points).stroke(Color.black.opacity(0.5),lineWidth:8)
-            MapPolyline(coordinates:points).stroke(Color.brandGold,lineWidth:5)
+            MapPolyline(coordinates:points).stroke(Color.red,lineWidth:5)
             if let a=points.first {Marker("Pickup",systemImage:"figure.wave",coordinate:a).tint(.green)}
             ForEach(Array(legs.indices.dropLast()),id:\.self){i in
                 if let stop=legs[i].last {Marker("Stop \(i+1)",coordinate:stop).tint(.indigo)}
@@ -161,7 +161,7 @@ struct RideMap:View {
                     UserAnnotation()
                     Marker("Pickup",systemImage:"figure.wave",coordinate:point).tint(.green)
                     if let route=store.approachRoute {
-                        MapPolyline(route.line).stroke(Color.brandGold,lineWidth:6)
+                        MapPolyline(route.line).stroke(Color.red,lineWidth:6)
                     }
                 }.mapControls {MapUserLocationButton();MapCompass()}
                  .id(store.approachRoute?.id)
@@ -474,7 +474,6 @@ struct RoadGuidance:View {
     @State private var token=UUID()
     @State private var camera:MapCameraPosition = .userLocation(fallback:.automatic)
     @State private var following=true
-    private var violet:Color {Color(red:0.43,green:0.26,blue:1)}
     private func distance(_ meters:Double)->String {
         meters<160 ? String(Int((meters*3.28084/10).rounded())*10)+" ft":String(format:"%.1f mi",meters/1609.344)
     }
@@ -494,16 +493,16 @@ struct RoadGuidance:View {
         Map(position:$camera,interactionModes:carDisplay ? []:[.pan,.zoom]) {
             if let path=guide.path {
                 MapPolyline(path.line).stroke(.white.opacity(0.75),lineWidth:11)
-                MapPolyline(path.line).stroke(violet,lineWidth:8)
+                MapPolyline(path.line).stroke(Color.red,lineWidth:8)
             }
             Marker(label,coordinate:target).tint(.red)
             if let position=guide.fix {
                 Annotation("Vehicle",coordinate:position.coordinate) {
                     Image(systemName:"location.north.fill")
-                        .font(.system(size:25,weight:.bold)).foregroundStyle(violet)
+                        .font(.system(size:25,weight:.bold)).foregroundStyle(Color.red)
                         .rotationEffect(.degrees(following ? 0:guide.heading))
                         .frame(width:46,height:46).background(.white,in:Circle())
-                        .overlay(Circle().stroke(violet,lineWidth:3)).shadow(radius:5)
+                        .overlay(Circle().stroke(Color.red,lineWidth:3)).shadow(radius:5)
                 }.annotationTitles(.hidden)
             }
         }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll,showsTraffic:true))
