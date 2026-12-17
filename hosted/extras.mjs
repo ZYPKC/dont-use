@@ -98,6 +98,23 @@ async function profile(db, me, b) {
       data.name.includes(' '),
     'Enter a complete name, email and US phone number.',
   )
+  const number = '+1' + data.phone.slice(-10)
+  if (current?.smsConsent?.number === number)
+    data.smsConsent = current.smsConsent
+  if (
+    typeof b.accountTexts === 'boolean' &&
+    b.accountTexts !== data.smsConsent?.optedIn
+  ) {
+    data.smsConsent = {
+      optedIn: b.accountTexts,
+      number,
+      recordedAt: Date.now(),
+      source:
+        'https://zypkc.com' +
+        (['/scan', '/book'].includes(b.source) ? b.source : '/'),
+      disclosure: 'account-sms-v1',
+    }
+  }
   if (b.songs) data.songs = await playlist(b.songs, b.env)
   await db
     .prepare(

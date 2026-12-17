@@ -14,6 +14,9 @@ test('Drive music isolation, queue controls, blocks and scheduled rides', async 
           args = a
           return this
         },
+        all() {
+          return { results: stmt.all(...args) }
+        },
         first() {
           return stmt.get(...args)
         },
@@ -152,10 +155,62 @@ test('Drive music isolation, queue controls, blocks and scheduled rides', async 
     (await call('acceptRideType', { num: auto.num })).rideRequests,
     [],
   )
+  db.exec(fs.readFileSync('hosted/drizzle/0006.sql', 'utf8'))
+  const review = {
+    kind: 'review',
+    request: crypto.randomUUID(),
+    stars: 4,
+    comments: 'Nice',
+  }
+  await call('feedback', { ...review, stars: 6 }, false, 400)
+  await call('feedback', review, false)
+  await call('feedback', review, false)
+  await call(
+    'feedback',
+    { kind: 'suggestion', request: crypto.randomUUID(), comments: 'Water' },
+    false,
+  )
+  await call('feedbackInbox', {}, false, 400)
+  const inbox = (await call('feedbackInbox')).items
+  assert.equal(inbox.length, 2)
+  assert.equal(inbox[1].stars, 4)
+  await call('deleteFeedback', { ids: [inbox[0].id] }, false, 400)
+  await call('deleteFeedback', { ids: [inbox[0].id] })
+  await call('disable')
+  await call('climate', { level: 0 }, false)
+  await call('climate', { level: 1 }, false, 400)
+  const climate = (await call('state')).rideRequests[0]
+  assert.equal(climate.title, 'Turn the heat up')
+  await call('acceptRideType', { num: auto.num, climateID: 'old' }, true, 400)
+  await call('acceptRideType', { num: auto.num, climateID: climate.climateID })
+  assert.equal((await call('state', {}, false)).climatePending, false)
   const beforeEnd = epoch
   await call('end')
+  await call('feedback', { ...review, epoch: beforeEnd }, false, 400)
+  await call('climate', { level: 3, epoch: beforeEnd }, false, 400)
+  assert.equal((await call('feedbackInbox')).items.length, 1)
   await call('scan', { ...scan, epoch: beforeEnd }, false, 400)
   assert.deepEqual((await call('state')).people, [])
   assert.equal((await call('scan', scan, false)).now.id, '6')
+  const profileFields = {
+    name: 'Test Rider',
+    phone: '8165550100',
+    email: 'test@example.com',
+    home: 'Test address',
+    accountTexts: true,
+    source: '/scan',
+  }
+  const profile = (await call('saveProfile', profileFields, false)).profile
+  assert.equal(profile.smsConsent.optedIn, true)
+  assert.equal(profile.smsConsent.number, '+18165550100')
+  assert.equal(profile.songs.length, 3)
+  await call('saveMusic', { songs: [] }, false)
+  assert.equal((await call('profile', {}, false)).profile.songs.length, 0)
+  const update = await call(
+    'saveProfile',
+    { ...profileFields, phone: '8165550123', accountTexts: false },
+    false,
+  )
+  assert.equal(update.profile.smsConsent.optedIn, false)
   db.close()
 })

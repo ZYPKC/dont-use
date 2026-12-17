@@ -16,13 +16,16 @@ function displaySongs() {
 function showProfile(p) {
   riderProfile = p
   if (!p) return
+  $('workAddress').hidden = false
+  $('accountTexts').checked = !!p.smsConsent?.optedIn
   for (const field of ['name', 'phone', 'email', 'home', 'work']) {
     profileForm.elements[field].value = p[field] || ''
     if (form.elements[field] && !form.elements[field].value)
       form.elements[field].value = p[field]
   }
+  syncSmsOptions()
   window.savedAddresses = [p.home, p.work]
-  chosenSongs = p.songs || []
+  chosenSongs = [...(p.songs || [])]
   displaySongs()
   $('playOption').hidden = !chosenSongs.length
   $('signed').hidden = false
@@ -31,6 +34,9 @@ function showProfile(p) {
     .catch((e) => ($('cardMessage').textContent = e.message))
   $('account').textContent = 'My account · ' + p.name.split(' ')[0]
   $('saveAccount').textContent = 'Save changes'
+}
+if (isScan) {
+  $('account').textContent = 'Sign Up for a ZYPKC Account'
 }
 $('account').hidden = admin
 if (!admin)
@@ -71,13 +77,39 @@ profileForm.onsubmit = async (e) => {
   try {
     const data = await rideCall('saveProfile', {
       ...Object.fromEntries(new FormData(profileForm)),
-      songs: chosenSongs.map((s) => s.id),
+      accountTexts: $('accountTexts').checked,
+      source: location.pathname,
     })
     showProfile(data.profile)
     $('signed').scrollIntoView()
     alert('Account saved. Copy your private code to sign in on other devices.')
   } catch (e) {
     alert(e.message)
+  }
+}
+profileForm.elements.phone.addEventListener('input', () => {
+  $('accountTexts').checked = false
+})
+$('manageMusic').onclick = () => {
+  chosenSongs = [...(riderProfile.songs || [])]
+  displaySongs()
+  $('libraryMessage').textContent = ''
+  $('musicLibrary').showModal()
+}
+$('closeLibrary').onclick = () => $('musicLibrary').close()
+$('saveMusic').onclick = async () => {
+  $('saveMusic').disabled = true
+  try {
+    const data = await rideCall('saveMusic', {
+      songs: chosenSongs.map((x) => x.id),
+    })
+    riderProfile.songs = data.songs
+    $('playOption').hidden = !data.songs.length
+    $('musicLibrary').close()
+  } catch (e) {
+    $('libraryMessage').textContent = e.message
+  } finally {
+    $('saveMusic').disabled = false
   }
 }
 $('findSong').onclick = liveMusic(
@@ -234,12 +266,10 @@ $('cardEditor').ontoggle = async () => {
   if (!$('cardEditor').open || accountCard) return
   try {
     const { stripe } = await mountCard()
-    accountCard = stripe
-      .elements()
-      .create('card', {
-        disableLink: true,
-        style: { base: { color: '#fff', fontSize: '16px' } },
-      })
+    accountCard = stripe.elements().create('card', {
+      disableLink: true,
+      style: { base: { color: '#fff', fontSize: '16px' } },
+    })
     accountCard.mount('#newCard')
   } catch (e) {
     $('cardMessage').textContent = e.message

@@ -16,7 +16,70 @@ let playingView = false
 if (isScan) {
   document.body.classList.add('inCar')
   document.title = 'Ride Menu · ZYPKC'
-  $('rideMenu').before($('account'))
+  $('riderActions').after($('account'))
+  const panel = $('riderDialog'),
+    form = $('riderForm')
+  let kind, request
+  function openPanel(type, title) {
+    kind = type
+    request = crypto.randomUUID()
+    form.reset()
+    $('feedbackError').textContent = ''
+    $('feedbackTitle').textContent = title
+    $('feedbackDetails').hidden = type === 'climate'
+    $('comfort').hidden = type !== 'climate'
+    $('rating').hidden = type !== 'review'
+    $('commentTitle').textContent =
+      type === 'review' ? 'Comments (optional)' : 'Your suggestion'
+    form.elements.comments.required = type === 'suggestion'
+    for (const radio of form.querySelectorAll('input[type=radio]'))
+      radio.required =
+        radio.name ===
+        (type === 'review' ? 'stars' : type === 'climate' ? 'level' : '')
+    $('sendFeedback').textContent =
+      type === 'climate' ? 'Send request' : 'Submit ' + type
+    panel.showModal()
+  }
+  $('reviewBtn').onclick = () => openPanel('review', 'Leave a Review')
+  $('suggestBtn').onclick = () => openPanel('suggestion', 'Make a Suggestion')
+  $('climateBtn').onclick = () => openPanel('climate', 'Climate Control')
+  $('closeRiderForm').onclick = () => panel.close()
+  form.onsubmit = async (event) => {
+    event.preventDefault()
+    if ($('sendFeedback').disabled) return
+    const data = Object.fromEntries(new FormData(form))
+    $('sendFeedback').disabled = true
+    $('feedbackError').textContent = ''
+    const current = request
+    try {
+      if (kind === 'climate') {
+        await rideCall('climate', {
+          level: Number(data.level),
+          epoch: scanEpoch,
+        })
+      } else {
+        await rideCall('feedback', {
+          ...data,
+          kind,
+          request,
+          epoch: scanEpoch,
+          stars: Number(data.stars || 0),
+        })
+      }
+      if (request !== current || !panel.open) return
+      panel.close()
+      $('rideResponse').textContent =
+        kind === 'climate'
+          ? 'Request sent to Brent.'
+          : 'Thank you for your ' + kind + '!'
+      if (kind === 'climate') s.climatePending = true
+      drawScan()
+    } catch (error) {
+      $('feedbackError').textContent = error.message
+    } finally {
+      $('sendFeedback').disabled = false
+    }
+  }
   $('letsRide').onclick = () =>
     submitMenu(Number($('choices').querySelector(':checked').value))
   $('skipMenu').onclick = () => submitMenu(null)
@@ -83,6 +146,16 @@ function drawScan() {
     $('choices').onchange = () => ($('letsRide').disabled = false)
   }
   if (!active) playingView = false
+  $('riderActions').hidden = !active || menu || playingView
+  $('climateBtn').disabled = !!s.climatePending
+  if (s.climatePending)
+    $('rideResponse').textContent =
+      'Waiting for Brent to acknowledge your climate request.'
+  else if (
+    $('rideResponse').textContent.startsWith('Waiting for Brent') &&
+    active
+  )
+    $('rideResponse').textContent = 'Brent acknowledged your climate request.'
   document.body.classList.toggle('choosing', menu)
   document.body.classList.toggle('finished', ended)
   document.body.classList.toggle('playingView', playingView)
@@ -93,6 +166,7 @@ function drawScan() {
   $('openMusic').textContent = playingView ? '‹ Back to ride' : 'Play Music'
   $('controls').hidden = ended || menu || (active && !s.disabled)
   if (ended) {
+    for (const modal of document.querySelectorAll('dialog[open]')) modal.close()
     document.querySelector('.intro h1').innerHTML =
       'Thank you for riding<br>with <em>Driver Brent!</em>'
     $('badge').textContent = 'RIDE COMPLETE'

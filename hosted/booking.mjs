@@ -566,6 +566,16 @@ async function bookings(env, me, driver, b) {
       ).length < 12,
       'Please wait for your existing requests to be reviewed.',
     )
+    let savedTexts
+    if (b.useAccountTexts === true) {
+      const record = await db
+        .prepare('SELECT body FROM profiles WHERE id=?')
+        .bind(me)
+        .first()
+      const choice = JSON.parse(record?.body || '{}').smsConsent
+      if (choice?.optedIn && choice.number === '+1' + phone.slice(-10))
+        savedTexts = choice
+    }
     const trip = {
       id: uid(),
       contactId: await contactFor(db, phone),
@@ -582,7 +592,7 @@ async function bookings(env, me, driver, b) {
       tip,
       status: 'setup',
       consent: Date.now(),
-      smsConsent: {
+      smsConsent: savedTexts || {
         optedIn: b.smsOptIn === true,
         number: '+1' + phone.slice(-10),
         recordedAt: Date.now(),

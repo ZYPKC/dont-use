@@ -38,6 +38,12 @@
           </section>
           <div id="controls"></div>
           <a class="btn" id="contactBrent" hidden download="Driver-Brent.vcf">Save Driver Brent’s Contact</a>
+          <div id="riderActions" hidden>
+            <button id="reviewBtn"><span aria-hidden="true">★</span> Leave a Review</button>
+            <button id="suggestBtn"><span aria-hidden="true">✎</span> Make a Suggestion</button>
+            <button id="climateBtn"><span aria-hidden="true">❄</span> Climate Control</button>
+            <p id="rideResponse" role="status"></p>
+          </div>
           <a
             class="btn tip"
             href="https://www.eztipr.com/u/driverbrent"
@@ -77,6 +83,50 @@
         <p id="ledgerMessage" role="status"></p>
         <button id="olderPayments" hidden>Load older rides</button>
       </dialog>
+      <dialog id="riderDialog" aria-labelledby="feedbackTitle">
+        <form id="riderForm">
+          <div class="row"><h2 id="feedbackTitle"></h2><button type="button" id="closeRiderForm" class="quiet" aria-label="Close">✕</button></div>
+          <div id="comfort">
+            <label><input type="radio" name="level" value="0">🔥 I’m cold · Turn the heat up</label>
+            <label><input type="radio" name="level" value="1">❄️ I’m hot · Cool the car down</label>
+            <label><input type="radio" name="level" value="2">🌀 Turn the fan up</label>
+            <label><input type="radio" name="level" value="3">🍃 Turn the fan down</label>
+          </div>
+          <div id="feedbackDetails">
+            <fieldset id="rating"><legend>Rate your ride</legend>
+              <label><input type="radio" name="stars" value="1" aria-label="1 star"><span aria-hidden="true">★</span></label>
+<label><input type="radio" name="stars" value="2" aria-label="2 stars"><span aria-hidden="true">★</span></label>
+<label><input type="radio" name="stars" value="3" aria-label="3 stars"><span aria-hidden="true">★</span></label>
+<label><input type="radio" name="stars" value="4" aria-label="4 stars"><span aria-hidden="true">★</span></label>
+<label><input type="radio" name="stars" value="5" aria-label="5 stars"><span aria-hidden="true">★</span></label>
+            </fieldset>
+            <label>Name (optional)<input name="name" autocomplete="name" maxlength="90"></label>
+            <label>Phone (optional)<input name="phone" type="tel" autocomplete="tel" maxlength="32"></label>
+            <label>Email (optional)<input name="email" type="email" autocomplete="email" maxlength="200"></label>
+            <label><span id="commentTitle">Comments</span><textarea name="comments" rows="4" maxlength="1500"></textarea></label>
+            <small>Only Brent receives your feedback. <a href="/privacy" target="_blank">Privacy Policy</a></small>
+          </div>
+          <p id="feedbackError" role="alert"></p>
+          <button id="sendFeedback">Submit</button>
+        </form>
+      </dialog>
+      <dialog id="musicLibrary">
+        <button type="button" class="quiet" id="closeLibrary">Close</button>
+          <div id="savedMusic"><h3>My music</h3>
+          <p>Scan the headrest code while signed in to play these songs automatically.</p>
+          <div class="modes" id="accountModes" aria-label="Search by"></div>
+          <input
+            type="search"
+            id="songQuery"
+            aria-label="Find music"
+            placeholder="Search songs"
+          />
+          <button type="button" id="findSong">Search Apple Music</button>
+          <div id="songResults"></div>
+          <ol id="favorites"></ol></div>
+        <p role="status" id="libraryMessage"></p>
+        <button id="saveMusic">Save my music</button>
+      </dialog>
       <dialog id="settings">
         <button class="quiet" id="dismiss">Close</button>
         <h2>Rider account</h2>
@@ -103,23 +153,19 @@
           <label
             >Phone<input name="phone" type="tel" autocomplete="tel" required
           /></label>
-          <label>Home<input class="address" name="home" /></label
-          ><label>Work<input class="address" name="work" /></label>
-          <h3>My music</h3>
-          <p>Scan the headrest code while signed in to play these songs automatically.</p>
-          <div class="modes" id="accountModes" aria-label="Search by"></div>
-          <input
-            type="search"
-            id="songQuery"
-            aria-label="Find music"
-            placeholder="Search songs"
-          />
-          <button type="button" id="findSong">Search Apple Music</button>
-          <div id="songResults"></div>
-          <ol id="favorites"></ol>
+          <section id="accountConsent">
+            <label><input type="checkbox" id="accountTexts" autocomplete="off" aria-describedby="accountDisclosure">
+            <span><strong>Text me ride updates (optional)</strong><br>I agree to receive recurring SMS from ZYPKC at the number above for rides I book with this account, including confirmations, reminders, changes, driver arrival, cancellations, payments, refunds and two-way support.</span></label>
+            <p id="accountDisclosure">Consent is not a condition of purchase. Message frequency varies. Message and data rates may apply. Reply <b>STOP</b> to opt out or <b>HELP</b> for help.</p>
+            <div><a href="/privacy" target="_blank">Privacy Policy</a> · <a href="/terms" target="_blank">Terms &amp; Conditions</a></div>
+          </section>
+          <label>Home address<input class="address" name="home" autocomplete="street-address" required /></label
+          ><label id="workAddress" hidden>Work<input class="address" name="work" /></label>
+
           <button id="saveAccount">Create account</button>
         </form>
         <section id="signed" hidden>
+          <button type="button" id="manageMusic">Manage saved music</button>
           <button id="myPayments" type="button">Payment history</button>
           <h3>Payment methods</h3>
           <div id="myCards"></div>
@@ -159,6 +205,10 @@
               type="tel"
               autocomplete="tel"
               required /></label>
+          <section id="savedSmsChoice" hidden>
+            <p>Your account includes ride texts for this number.</p>
+            <label class="authorize"><input id="skipTexts" type="checkbox" autocomplete="off"><span>Skip texts for this booking</span></label>
+          </section>
           <section id="smsChoice">
             <label class="authorize">
               <input id="smsOptIn" type="checkbox" autocomplete="off" aria-describedby="smsNotice" />

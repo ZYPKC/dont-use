@@ -191,6 +191,58 @@ async function driverPush(env, body, short = false) {
   if (env.defer) env.defer(job)
   else await job
 }
+const climateChoices = [
+  ['🔥', 'Turn the heat up', 'I’m cold'],
+  ['❄️', 'Cool the car down', 'I’m hot'],
+  ['🌀', 'Turn the fan up', 'More airflow'],
+  ['🍃', 'Turn the fan down', 'Less airflow'],
+]
+async function saveFeedback(db, b, me, revision) {
+  const field = (key, max) => {
+    const value = b[key] ?? ''
+    guard(typeof value === 'string' && value.length <= max)
+    return value.trim()
+  }
+  const kind = b.kind
+  guard(
+    ['review', 'suggestion'].includes(kind) &&
+      /^[a-f0-9-]{36}$/.test(b.request),
+  )
+  const name = field('name', 90),
+    phone = field('phone', 32),
+    email = field('email', 200),
+    comments = field('comments', 1500)
+  guard(
+    !email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),
+    'Check the email address.',
+  )
+  const stars = kind === 'review' ? b.stars : 0
+  guard(
+    kind === 'review'
+      ? Number.isInteger(stars) && stars >= 1 && stars <= 5
+      : !!comments,
+    'Choose a rating or enter a suggestion.',
+  )
+  const request = await digest(me + ':' + b.epoch + ':' + b.request)
+  const result = await db
+    .prepare(
+      'INSERT OR IGNORE INTO rider_feedback(request,created,body) SELECT ?,?,? FROM service WHERE id=1 AND revision=?',
+    )
+    .bind(
+      request,
+      Date.now(),
+      JSON.stringify({ kind, name, phone, email, comments, stars }),
+      revision,
+    )
+    .run()
+  return (
+    result.meta.changes ||
+    (await db
+      .prepare('SELECT id FROM rider_feedback WHERE request=?')
+      .bind(request)
+      .first())
+  )
+}
 const rideTypes = [
   [
     '😶',
@@ -345,6 +397,18 @@ async function serve(req, env) {
     guard(!driver)
     return cardAccount(env, me, b)
   }
+  if (op === 'saveMusic') {
+    guard(!driver)
+    const songs = await playlist(b.songs, env)
+    const saved = await db
+      .prepare(
+        "UPDATE profiles SET body=json_set(body,'$.songs',json(?)) WHERE id=? AND coalesce(json_extract(body,'$.blocked'),0)=0",
+      )
+      .bind(JSON.stringify(songs), me)
+      .run()
+    guard(saved.meta.changes, 'Sign in to save music.')
+    return answer({ songs })
+  }
   if (op === 'profile' || op === 'saveProfile') {
     guard(!driver)
     return profile(db, me, { ...b, env })
@@ -382,6 +446,36 @@ async function serve(req, env) {
     ].includes(op)
   )
     return bookings(env, me, driver, b)
+  if (op === 'feedbackInbox' || op === 'deleteFeedback') {
+    guard(driver)
+    if (op === 'deleteFeedback') {
+      guard(
+        Array.isArray(b.ids) &&
+          b.ids.length &&
+          b.ids.every(Number.isSafeInteger),
+      )
+      await db
+        .prepare(
+          'DELETE FROM rider_feedback WHERE id IN (SELECT value FROM json_each(?))',
+        )
+        .bind(JSON.stringify(b.ids))
+        .run()
+      return answer({ ok: true })
+    }
+    const rows = await db
+      .prepare(
+        'SELECT id,created,body FROM rider_feedback WHERE id<? ORDER BY id DESC LIMIT 100',
+      )
+      .bind(b.before ?? Number.MAX_SAFE_INTEGER)
+      .all()
+    return answer({
+      items: rows.results.map(({ id, created, body }) => ({
+        id,
+        created,
+        ...JSON.parse(body),
+      })),
+    })
+  }
   let songs, playlists, selected
   for (let retry = 0; retry < 5; retry++) {
     const row = await db
@@ -394,7 +488,24 @@ async function serve(req, env) {
       s.now = s.queue.shift() || null
       s.paused = false
     }
-    if (op === 'join' || op === 'scan') {
+    if (op === 'feedback' || op === 'climate') {
+      guard(
+        !driver &&
+          s.service &&
+          s.epoch === b.epoch &&
+          p?.menuDone &&
+          !p.blocked,
+        'This ride has ended.',
+      )
+      if (op === 'feedback') {
+        if (await saveFeedback(db, b, me, row.revision))
+          return answer({ ok: true })
+        continue
+      }
+      guard(Number.isInteger(b.level) && climateChoices[b.level])
+      guard(!p.climate, 'Brent already has a climate request from you.')
+      p.climate = { level: b.level, id: uid() }
+    } else if (op === 'join' || op === 'scan') {
       guard(s.service, 'Brent has not started music service yet.')
       guard(
         !driver &&
@@ -512,8 +623,16 @@ async function serve(req, env) {
         guard(driver)
         if (op === 'acceptRideType') {
           const who = s.people.find((x) => x.num === b.num && !x.blocked)
-          guard(who && who.choice != null)
-          delete who.choice
+          guard(who && !who.blocked)
+          if (who.choice != null) {
+            guard(!b.climateID)
+            delete who.choice
+          } else {
+            guard(
+              who.climate && (!b.climateID || b.climateID === who.climate.id),
+            )
+            delete who.climate
+          }
         } else if (op === 'service' || op === 'end') {
           const restore = op === 'end' && s.service ? s.personal : null
           Object.assign(s, fresh(), {
@@ -558,6 +677,14 @@ async function serve(req, env) {
             .prepare('INSERT OR IGNORE INTO service VALUES (1,1,?)')
             .bind(JSON.stringify(s))
       if (!(await q.run()).meta.changes) continue
+      if (op === 'climate') {
+        await driverPush(
+          env,
+          'Rider #' + p.num + ' · ' + climateChoices[b.level][1],
+          true,
+        )
+        return answer({ ok: true })
+      }
       if (op === 'join' && b.choice != null && p?.choice === b.choice)
         await driverPush(
           env,
@@ -573,6 +700,7 @@ async function serve(req, env) {
       joined,
       num: p?.num,
       menuDone: p?.menuDone,
+      climatePending: !!p?.climate,
       rideTypes: !driver && b.menu && !p?.menuDone ? rideTypes : undefined,
       songs,
       playlists,
@@ -592,7 +720,22 @@ async function serve(req, env) {
               .map((x) => {
                 const [emoji, title, detail] = rideTypes[x.choice]
                 return { num: x.num, emoji, title, detail }
-              }),
+              })
+              .concat(
+                s.people
+                  .filter((x) => !x.blocked && x.climate)
+                  .map((x) => {
+                    const [emoji, title, detail] =
+                      climateChoices[x.climate.level]
+                    return {
+                      num: x.num,
+                      emoji,
+                      title,
+                      detail,
+                      climateID: x.climate.id,
+                    }
+                  }),
+              ),
             parkedQid: s.personal?.now?.qid,
             people: s.people.filter((p) => !p.blocked).map((p) => p.num),
           }

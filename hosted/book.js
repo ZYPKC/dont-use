@@ -217,9 +217,18 @@ let amount,
 const form = $('booking')
 const smsBox = $('smsOptIn')
 $('smsChoice').hidden = admin
-function resetSmsChoice() { smsBox.checked = false }
+function syncSmsOptions() {
+  const saved = riderProfile?.smsConsent
+  const phone = form.elements.phone.value.replace(/\D/g,'')
+  const matches = !admin && saved?.optedIn && saved.number === '+1'+phone.slice(-10)
+  $('savedSmsChoice').hidden = !matches
+  $('smsChoice').hidden = admin || !!matches
+  return !!matches
+}
+function resetSmsChoice() { smsBox.checked = false; $('skipTexts').checked=false }
 resetSmsChoice()
-form.elements.phone.addEventListener('input',resetSmsChoice)
+form.elements.phone.addEventListener('input',()=>{resetSmsChoice(); syncSmsOptions()})
+sheet.addEventListener('toggle',()=>{if(sheet.open)syncSmsOptions()})
 sheet.addEventListener('close',resetSmsChoice)
 window.addEventListener('pageshow',resetSmsChoice)
 const centralInput = (n) =>
@@ -273,7 +282,9 @@ form.oninput = (e) => {
 form.onsubmit = async (e) => {
   e.preventDefault()
   const b = Object.fromEntries(new FormData(form))
-  b.smsOptIn = !admin && smsBox.checked
+  const savedTexts=syncSmsOptions()
+  b.smsOptIn = !admin && !savedTexts && smsBox.checked
+  b.useAccountTexts = savedTexts && !$('skipTexts').checked
   const submit = $('submit')
   submit.disabled = true
   try {
