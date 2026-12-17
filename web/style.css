@@ -1,6 +1,34 @@
 * {
   box-sizing: border-box;
 }
+.welcome [hidden], .inCar :is(footer,#showTrips,#schedule,#trips),
+.inCar:not(.playingView) :is(#queue,#search,#results,#player),
+.inCar:is(.choosing,.playingView) .tip, .inCar.playingView .portrait {
+  display:none!important;
+}
+body.inCar :is(main,header) {max-width:560px;padding-inline:18px}
+body.inCar .welcome {display:block;order:0;margin:0 -18px 18px;border:none;border-radius:0;overflow:visible}
+body.inCar:not(.playingView) .portrait {display:block;min-height:0;aspect-ratio:1.46}
+body.inCar .portrait img.brent {height:auto;object-fit:contain}
+body.inCar .intro {padding-bottom:5px}
+body.inCar .intro h1 {font-size:clamp(28px,8vw,44px)}
+body.inCar .welcomeActions {padding:10px 20px 22px}
+.inCar.choosing {padding-bottom:calc(82px + env(safe-area-inset-bottom))}
+.menuTitle {display:flex;align-items:center;justify-content:space-between;margin:20px 0 8px}
+.menuTitle h2 {margin:0}
+.menuTitle small {color:#f7d36c;font-weight:800;letter-spacing:1.6px;text-transform:uppercase}
+#choices label {display:grid;grid-template-columns:20px 30px 1fr;gap:10px;padding:16px 0;margin:0;border-top:1px solid #443449;align-items:center;color:#ded2e3;font-size:14px;font-weight:400;cursor:pointer}
+#choices label:has(:checked) strong {color:#ffda78}
+#choices strong {display:block;color:white;margin-bottom:3px;font-size:16px}
+#choices input {accent-color:#ffda78;width:19px;height:19px;margin:0}
+#choices span:first-of-type {font-size:22px}
+.inCar.choosing #account {margin-bottom:16px}
+.menuBar {position:fixed;inset:auto 0 0;z-index:4;background:#17111ef7;display:flex;gap:12px;padding:12px 18px calc(12px + env(safe-area-inset-bottom));max-width:560px;margin:auto;border-top:1px solid #443449}
+.menuBar #letsRide {margin:0;flex:1}
+#skipMenu {margin:0;width:auto;background:#92284c;color:white}
+#contactBrent {border:1px solid #f3cc70;background:linear-gradient(120deg,#382948,#22182c);color:#ffe295}
+#contactBrent:before {content:'↓';margin-right:10px;font-size:20px}
+.inCar #error:not(:empty) {position:fixed;inset:10px 12px auto;background:#74234a;color:white;padding:10px;z-index:5;border-radius:12px}
 body {
   margin: 0;
   color: #152e28;

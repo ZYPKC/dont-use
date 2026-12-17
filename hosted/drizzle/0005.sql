@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS driver_push (id INTEGER PRIMARY KEY CHECK (id=1), token TEXT NOT NULL, last_result TEXT);

@@ -388,7 +388,10 @@ async function twilioHook(req, env, path) {
       .prepare('UPDATE trips SET body=? WHERE id=? AND body=?')
       .bind(JSON.stringify(t), trip, row.body)
       .run()
-    if (result.meta.changes) return xml()
+    if (result.meta.changes) {
+      if (env.APNS_SIGNING) await driverPush(env, 'New rider text message.')
+      return xml()
+    }
   }
   return new Response('Retry', { status: 503 })
 }

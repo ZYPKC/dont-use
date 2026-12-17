@@ -128,5 +128,34 @@ test('Drive music isolation, queue controls, blocks and scheduled rides', async 
   assert.deepEqual(empty.queue, [])
   assert.equal(empty.service, true)
   assert.equal(empty.epoch, big.epoch)
+  db.exec(fs.readFileSync('hosted/drizzle/0002.sql', 'utf8'))
+  const scan = { intent: 'savedMusic', menu: true }
+  assert.equal((await call('scan', scan, false)).joined, false)
+  const owner = require('crypto')
+    .createHash('sha256')
+    .update(rider)
+    .digest('hex')
+  db.prepare('INSERT INTO profiles VALUES (?,?)').run(
+    owner,
+    JSON.stringify({ songs: [{ id: '2' }, { id: '6' }, { id: '7' }] }),
+  )
+  const auto = await call('scan', scan, false)
+  assert.equal(auto.now.id, '6')
+  assert.equal(auto.rideTypes.length, 9)
+  assert.equal((await call('scan', scan, false)).now.qid, auto.now.qid)
+  const choice = await call('join', { intent: 'joinMusic', choice: 0 }, false)
+  assert.equal(choice.queue.length, 1)
+  assert.equal(choice.rideRequests, undefined)
+  assert.equal((await call('state')).rideRequests[0].num, auto.num)
+  await call('acceptRideType', { num: auto.num }, false, 400)
+  assert.deepEqual(
+    (await call('acceptRideType', { num: auto.num })).rideRequests,
+    [],
+  )
+  const beforeEnd = epoch
+  await call('end')
+  await call('scan', { ...scan, epoch: beforeEnd }, false, 400)
+  assert.deepEqual((await call('state')).people, [])
+  assert.equal((await call('scan', scan, false)).now.id, '6')
   db.close()
 })

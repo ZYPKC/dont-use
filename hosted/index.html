@@ -29,14 +29,22 @@
           </div>
         </div>
         <div class="welcomeActions">
+          <section id="rideMenu" hidden>
+            <p>To ensure the best ride possible for you, I have prepared a menu of the various types of rides I offer.</p>
+            <p>Just choose one (or don’t, that’s an option too), then sit back, relax and enjoy the ride :)</p>
+            <div class="menuTitle"><h2>Ride Menu</h2><small>Pick your vibe</small></div>
+            <div id="choices" role="radiogroup" aria-label="Ride type"></div>
+            <div class="menuBar"><button id="letsRide" disabled>Let’s Ride</button><button id="skipMenu">Skip</button></div>
+          </section>
           <div id="controls"></div>
+          <a class="btn" id="contactBrent" hidden download="Driver-Brent.vcf">Save Driver Brent’s Contact</a>
           <a
             class="btn tip"
             href="https://www.eztipr.com/u/driverbrent"
             rel="noopener noreferrer"
             target="_blank"
             >Tip Driver Brent</a
-          ><button id="schedule">Schedule a ride</button
+          ><button id="openMusic" hidden>Play Music</button><button id="schedule">Schedule a ride</button
           ><button id="account" class="quiet">
             Log in or create an account</button
           ><button id="showTrips" class="quiet">My ride requests</button>
@@ -98,7 +106,7 @@
           <label>Home<input class="address" name="home" /></label
           ><label>Work<input class="address" name="work" /></label>
           <h3>My music</h3>
-          <p>These songs start when Brent starts your ride.</p>
+          <p>Scan the headrest code while signed in to play these songs automatically.</p>
           <div class="modes" id="accountModes" aria-label="Search by"></div>
           <input
             type="search"

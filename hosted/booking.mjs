@@ -665,6 +665,12 @@ async function bookings(env, me, driver, b) {
     guard(saved.meta.changes, 'Ride changed. Refresh and try again.')
     original = body
     if (env.TWILIO_SERVICE) await smsQueue(env, t, before).catch(() => {})
+    if (!driver && env.APNS_SIGNING) {
+      if (t.messages.length > before.messages.length)
+        await driverPush(env, 'New rider message.')
+      else if (t.status !== before.status && t.status === 'canceled')
+        await driverPush(env, 'A rider canceled a ride.')
+    }
     if (t.pendingMail?.length) {
       original = await deliverNotice(env, body).catch(() => body)
       t.pendingMail = JSON.parse(original).pendingMail

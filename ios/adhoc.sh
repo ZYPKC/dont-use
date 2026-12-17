@@ -36,6 +36,8 @@ identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Apple Di
 [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]]
 entitlements="$work/Driver.entitlements"
 plutil -create xml1 "$entitlements"
+[[ "$(read_profile Entitlements:aps-environment)" == production ]]
+/usr/libexec/PlistBuddy -c "Add :aps-environment string production" "$entitlements"
 if [[ "$(read_profile Entitlements:com.apple.developer.carplay-maps 2>/dev/null || true)" == true ]]; then
   /usr/libexec/PlistBuddy -c "Add :com.apple.developer.carplay-maps bool true" "$entitlements"
   /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest dict" \
@@ -59,7 +61,8 @@ EOF
 xcodebuild -exportArchive -archivePath build/ZYPKC.xcarchive -exportPath build/AdHoc -exportOptionsPlist "$work/export.plist"
 unzip -q build/AdHoc/*.ipa -d "$work"
 codesign --verify --deep --strict "$work"/Payload/*.app
-test -s "$work"/Payload/*.app/KCSpeed.bin
+codesign -d --entitlements :- "$work"/Payload/*.app > "$work/signed.plist"
+[[ "$(plutil -extract aps-environment raw "$work/signed.plist")" == production ]]
 cmp "$profile" "$work"/Payload/*.app/embedded.mobileprovision
 for plist in "$work"/Payload/*.app/Info.plist; do
   [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "4.0" ]]

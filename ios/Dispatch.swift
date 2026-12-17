@@ -45,7 +45,12 @@ struct Pickup: Decodable, Identifiable {
     var date: Date { Date(timeIntervalSince1970: time / 1000) }
     var amount: String { String(format: "$%.2f", Double(fare + tip)/100) }
 }
+struct RidePreference: Decodable {
+    let num:Int
+    let emoji,title,detail:String
+}
 struct Snapshot: Decodable {
+    let rideRequests:[RidePreference]?
     let epoch: String
     let paused, disabled, service: Bool
     let queue: [Track]
@@ -108,6 +113,16 @@ final class DispatchStore: NSObject, ObservableObject {
     @Published var connected=false
     private let locator=CLLocationManager()
     private var key=Vault.read()
+    var pushDevice=""
+    private var registeredPush=""
+    private func syncPush() async {
+        guard connected,!pushDevice.isEmpty,registeredPush != pushDevice else{return}
+        let token=pushDevice
+        do {
+            let _ = try await dispatchRequest("registerPush",["token":token],as:[String:Bool].self)
+            if connected {registeredPush=token}
+        } catch {self.error="Could not register for push alerts. Retrying."}
+    }
     func pickupHere() async -> String? {
         if locator.authorizationStatus == .notDetermined {
             locator.requestWhenInUseAuthorization()
@@ -176,9 +191,25 @@ final class DispatchStore: NSObject, ObservableObject {
         key=value.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !key.isEmpty else {error="Enter the driver access code.";return}
         await call("state")
-        if connected { Vault.save(key);await authorize() }
+        if connected {
+            Vault.save(key)
+            if (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) == true {
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+            await authorize()
+        }
     }
     func signOut() {
+        if !pushDevice.isEmpty {
+            UIApplication.shared.unregisterForRemoteNotifications()
+            var request=URLRequest(url:URL(string:"https://zypkc.com/api")!)
+            request.httpMethod="POST"
+            request.setValue(key,forHTTPHeaderField:"X-Driver-Key")
+            request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+            request.httpBody=try? JSONSerialization.data(withJSONObject:["op":"removePush","token":pushDevice])
+            URLSession.shared.dataTask(with:request).resume()
+            pushDevice="";registeredPush=""
+        }
         clearPickupAlert();pendingEnd=nil;tripsLoaded=false;pickupScreen=nil;tappedPickup=nil;shownPickup=""
         locator.stopUpdatingLocation();Vault.save("");key="";connected=false;contacts=[];trips=[];songs=[];snapshot=nil;reset()
     }
@@ -195,6 +226,7 @@ final class DispatchStore: NSObject, ObservableObject {
                     if snapshot?.epoch==session {await call("end",["epoch":session])}
                 } else if pendingFinish != nil {await finishTrack()}
                 else {await call("state")}
+                if tick % 5 == 0 {await syncPush()}
                 if tick % 30 == 0 {await call("due")}
                 if tick % 4 == 0 {await call("trips");await shareLocation()}
                 tick+=1

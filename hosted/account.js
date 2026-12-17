@@ -50,7 +50,7 @@ $('signin').onclick = async () => {
   })
   if (!(await response.json()).profile) return alert('Check your rider code.')
   localStorage.riderId = code
-  location.replace('/')
+  location.replace(isScan ? '/scan' : '/')
 }
 $('signout').onclick = () => {
   if (confirm('Keep your private code to sign in again. Sign out?')) {

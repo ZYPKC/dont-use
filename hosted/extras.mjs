@@ -223,8 +223,14 @@ async function finalizeSetup(env, t, owner, old) {
         "INSERT OR IGNORE INTO trips SELECT json_extract(value,'$.id'),?,json_extract(value,'$.time'),value FROM json_each(?)",
       ).bind(owner, JSON.stringify(rows)),
     )
-    await env.DB.batch(stmts)
-  } else await stmts[0].run()
+    const results = await env.DB.batch(stmts)
+    if (results[0].meta.changes && env.APNS_SIGNING)
+      await driverPush(env, 'New ride requests awaiting approval.')
+  } else {
+    const result = await stmts[0].run()
+    if (result.meta.changes && env.APNS_SIGNING)
+      await driverPush(env, 'New ride request awaiting approval.')
+  }
   if (env.TWILIO_SERVICE)
     await smsQueue(env, t, JSON.parse(old)).catch(() => {})
 }

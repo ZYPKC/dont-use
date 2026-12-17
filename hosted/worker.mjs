@@ -119,6 +119,117 @@ async function playlistTracks(env, id) {
   guard(tracks.length, 'No playable songs found.')
   return tracks
 }
+let applePushToken
+async function pushBearer(env) {
+  const now = Math.floor(Date.now() / 1000)
+  if (applePushToken && now - applePushToken.time < 2700)
+    return applePushToken.jwt
+  const encode = (bytes) =>
+    btoa(String.fromCharCode(...bytes))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replace(/=+$/, '')
+  const json = (obj) => encode(new TextEncoder().encode(JSON.stringify(obj)))
+  const data =
+    json({ alg: 'ES256', kid: '7B8C4SKP98' }) +
+    '.' +
+    json({ iss: '7GV3WPH5JN', iat: now })
+  const key = await crypto.subtle.importKey(
+    'pkcs8',
+    Uint8Array.from(atob(env.APNS_SIGNING), (c) => c.charCodeAt(0)),
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign'],
+  )
+  const signature = await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    key,
+    new TextEncoder().encode(data),
+  )
+  const jwt = data + '.' + encode(new Uint8Array(signature))
+  applePushToken = { jwt, time: now }
+  return jwt
+}
+async function driverPush(env, body, short = false) {
+  if (!env.APNS_SIGNING) return
+  const deliver = async () => {
+    const device = await env.DB.prepare(
+      'SELECT token FROM driver_push WHERE id=1',
+    ).first()
+    if (!device) return
+    const response = await fetch(
+      'https://api.push.apple.com/3/device/' + device.token,
+      {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          authorization: 'bearer ' + (await pushBearer(env)),
+          'apns-topic': 'com.zypkcr-d.driver',
+          'apns-push-type': 'alert',
+          'apns-priority': '10',
+          'apns-expiration': short
+            ? '0'
+            : String(Math.floor(Date.now() / 1000) + 3600),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          aps: { alert: { title: 'ZYPKC Driver', body }, sound: 'default' },
+        }),
+      },
+    )
+    if (response.status === 410)
+      await env.DB.prepare('DELETE FROM driver_push WHERE token=?')
+        .bind(device.token)
+        .run()
+    else
+      await env.DB.prepare('UPDATE driver_push SET last_result=? WHERE token=?')
+        .bind(String(response.status), device.token)
+        .run()
+  }
+  const job = deliver().catch(() => console.warn('Driver push unavailable'))
+  if (env.defer) env.defer(job)
+  else await job
+}
+const rideTypes = [
+  [
+    '😶',
+    'The Awkward Ride',
+    'You ignore this menu completely, then we sit in silence for the remainder of the ride.',
+  ],
+  [
+    '😂',
+    'The Funny Ride',
+    'I tell you jokes or embarrassing stories from my life.',
+  ],
+  ['🤫', 'The Silent Ride', ''],
+  [
+    '👀',
+    'The Creepy Ride',
+    'I don’t say anything, but I keep staring at you in the rearview mirror.',
+  ],
+  [
+    '🎤',
+    'The Karaoke Ride',
+    'We rock out to hits from the ’80s, early 2000s, or literally whatever you want.',
+  ],
+  [
+    '🌦️',
+    'The Small Talk Ride',
+    'We talk about how crazy the weather’s been lately, and I ask if you caught the game last night.',
+  ],
+  [
+    '🛋️',
+    'The Therapy Ride',
+    'You vent to me about your problems and I listen.',
+  ],
+  [
+    '🤮',
+    'The Drunk Ride',
+    'You throw up in my car, you pay a $250 cleaning fee.',
+  ],
+  ['🙄', 'The Cliché Ride', 'You ask me how long I’ve been driving for Lyft.'],
+]
 async function serve(req, env) {
   const url = new URL(req.url),
     path = url.pathname
@@ -179,6 +290,26 @@ async function serve(req, env) {
   const sid = req.headers.get('X-Rider')
   guard(driver || /^[a-f0-9-]{36}$/.test(sid || ''))
   const me = driver ? 'driver' : await digest(sid)
+  if (op === 'registerPush' || op === 'removePush') {
+    guard(
+      driver &&
+        typeof b.token === 'string' &&
+        /^[a-f0-9]{32,512}$/.test(b.token),
+    )
+    if (op === 'registerPush')
+      await db
+        .prepare(
+          'INSERT INTO driver_push(id,token) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET token=excluded.token',
+        )
+        .bind(b.token)
+        .run()
+    else
+      await db
+        .prepare('DELETE FROM driver_push WHERE token=?')
+        .bind(b.token)
+        .run()
+    return answer({ ok: true })
+  }
   if (op === 'messagingHealth') {
     guard(driver)
     const storage = await db
@@ -263,19 +394,49 @@ async function serve(req, env) {
       s.now = s.queue.shift() || null
       s.paused = false
     }
-    if (op === 'join') {
+    if (op === 'join' || op === 'scan') {
       guard(s.service, 'Brent has not started music service yet.')
       guard(
-        !driver && b.intent === 'joinMusic' && b.epoch === s.epoch,
-        'Scan the headrest code again and tap Join music.',
+        !driver &&
+          b.intent === (op === 'scan' ? 'savedMusic' : 'joinMusic') &&
+          b.epoch === s.epoch,
+        'Scan the headrest code again and tap Play Music.',
       )
       guard(!p?.blocked, 'Disconnected for this ride.')
-      if (!p) {
+      const saved =
+        op === 'scan'
+          ? JSON.parse(
+              (
+                await db
+                  .prepare('SELECT body FROM profiles WHERE id=?')
+                  .bind(me)
+                  .first()
+              )?.body || 'null',
+            )
+          : null
+      guard(!saved?.blocked, 'Account unavailable')
+      if (!p && (op === 'join' || saved)) {
         if (!s.people.some((person) => !person.blocked)) s.disabled = false
         parkDriverMusic(s)
         p = { hash: me, num: ++s.number }
         s.people.push(p)
+        if (saved && !s.disabled) {
+          s.queue.push(
+            ...allowedSongs(s, saved.songs || []).map((t) => ({
+              ...t,
+              num: p.num,
+              qid: uid(),
+              playlist: true,
+            })),
+          )
+          if (!s.now) next()
+        }
       }
+      if (op === 'join' && b.choice != null && !p.menuDone) {
+        guard(Number.isInteger(b.choice) && rideTypes[b.choice])
+        p.choice = b.choice
+      }
+      if (op === 'join') p.menuDone = true
     } else if (op !== 'state') {
       guard(driver || (s.service && p && !p.blocked && !s.disabled))
       guard(
@@ -349,7 +510,11 @@ async function serve(req, env) {
         if (op === 'up') s.queue.splice(Math.max(0, i - 1), 0, item)
       } else {
         guard(driver)
-        if (op === 'service' || op === 'end') {
+        if (op === 'acceptRideType') {
+          const who = s.people.find((x) => x.num === b.num && !x.blocked)
+          guard(who && who.choice != null)
+          delete who.choice
+        } else if (op === 'service' || op === 'end') {
           const restore = op === 'end' && s.service ? s.personal : null
           Object.assign(s, fresh(), {
             number: s.number,
@@ -393,6 +558,12 @@ async function serve(req, env) {
             .prepare('INSERT OR IGNORE INTO service VALUES (1,1,?)')
             .bind(JSON.stringify(s))
       if (!(await q.run()).meta.changes) continue
+      if (op === 'join' && b.choice != null && p?.choice === b.choice)
+        await driverPush(
+          env,
+          'Rider #' + p.num + ' chose ' + rideTypes[p.choice][1] + '.',
+          true,
+        )
     }
     const joined = !!p && !p.blocked && s.people.includes(p)
     return answer({
@@ -401,6 +572,8 @@ async function serve(req, env) {
       driver,
       joined,
       num: p?.num,
+      menuDone: p?.menuDone,
+      rideTypes: !driver && b.menu && !p?.menuDone ? rideTypes : undefined,
       songs,
       playlists,
       ...(driver || joined
@@ -414,6 +587,12 @@ async function serve(req, env) {
         : {}),
       ...(driver
         ? {
+            rideRequests: s.people
+              .filter((x) => !x.blocked && x.choice != null)
+              .map((x) => {
+                const [emoji, title, detail] = rideTypes[x.choice]
+                return { num: x.num, emoji, title, detail }
+              }),
             parkedQid: s.personal?.now?.qid,
             people: s.people.filter((p) => !p.blocked).map((p) => p.num),
           }

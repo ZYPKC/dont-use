@@ -80,8 +80,17 @@ struct RefundPanel: View {
         confirming = true
     }
 }
+final class DriverNotifications:NSObject,UIApplicationDelegate {
+    func application(_ application:UIApplication,didRegisterForRemoteNotificationsWithDeviceToken token:Data){
+        DispatchStore.shared.pushDevice=token.map{String(format:"%02x",$0)}.joined()
+    }
+    func application(_ application:UIApplication,didFailToRegisterForRemoteNotificationsWithError error:Error){
+        DispatchStore.shared.error="Push registration failed. "+error.localizedDescription
+    }
+}
 @main
 struct ZYPKCApp: App {
+    @UIApplicationDelegateAdaptor(DriverNotifications.self) var notifications
     @StateObject var store=DispatchStore.shared
     @AppStorage("pickupBuffer") private var buffer=5
     @Environment(\.scenePhase) private var phase
@@ -97,12 +106,13 @@ struct ZYPKCApp: App {
                         Options().tabItem { Label("Settings",systemImage:"gear") }
                     }
                 } else { SignIn() }
-            }.environmentObject(store).preferredColorScheme(.dark).tint(Color.brandGold)
+            }.overlay {RidePreferenceAlert(store:store)}.environmentObject(store).preferredColorScheme(.dark).tint(Color.brandGold)
             .task { await store.loop() }
             .task(id:store.departureKey+String(buffer)){await store.watchDeparture()}
             .onChange(of:phase){_,scene in if scene == .active {store.presentIfReady()}}
             .fullScreenCover(item:$store.pickupScreen){item in
                 NavigationStack {TripScreen(id:item.id,closeCover:{store.pickupScreen=nil})}
+                    .overlay {RidePreferenceAlert(store:store)}
                     .environmentObject(store).preferredColorScheme(.dark).tint(Color.brandGold)
                     .overlay(alignment:.top){
                         if !store.error.isEmpty {
@@ -115,6 +125,35 @@ struct ZYPKCApp: App {
                     Button {store.error=""} label:{ Text(store.error+"   ×").font(.callout).padding().background(.red,in:RoundedRectangle(cornerRadius:12)).foregroundStyle(.white) }
                 }
             }
+        }
+    }
+}
+struct RidePreferenceAlert: View {
+    @ObservedObject var store: DispatchStore
+    @State private var accepting=false
+    var body: some View {
+        if store.connected, let state=store.snapshot, let request=state.rideRequests?.first {
+            ZStack {
+                Color(red:0.09,green:0.065,blue:0.12).ignoresSafeArea()
+                VStack(spacing:20) {
+                    Spacer()
+                    Text("Rider #\(request.num)").font(.headline).foregroundStyle(Color.brandGold)
+                    Text(request.emoji).font(.system(size:76))
+                    Text(request.title).font(.largeTitle.bold())
+                    Text(request.detail).font(.title3)
+                    Spacer()
+                    Button {
+                        accepting=true
+                        Task {
+                            await store.call("acceptRideType",["num":request.num,"epoch":state.epoch])
+                            accepting=false
+                        }
+                    } label: {
+                        Text("Accept").font(.headline).frame(maxWidth:.infinity).padding()
+                            .background(Color.brandGold,in:RoundedRectangle(cornerRadius:16)).foregroundStyle(.black)
+                    }.disabled(accepting)
+                }.multilineTextAlignment(.center).foregroundStyle(.white).padding(24)
+            }.accessibilityAddTraits(.isModal)
         }
     }
 }
@@ -210,7 +249,7 @@ struct CarView: View {
                 }
                 .driverSurface().toolbar(.hidden,for:.navigationBar)
                 .sheet(item:$conversation){ride in DriveReply(id:ride.id)}
-                .fullScreenCover(isPresented:$searching){SearchScreen()}
+                .fullScreenCover(isPresented:$searching){SearchScreen().overlay {RidePreferenceAlert(store:store)}}
                 .confirmationDialog("End this ride and disconnect its passengers?",isPresented:$ending,titleVisibility:.visible){
                     Button("End Ride",role:.destructive){
                         guard let state=store.snapshot,hasRider(state),state.epoch==expectedSession,current?.id==expectedRide else{return}
@@ -426,7 +465,7 @@ struct MusicDesk:View {
                     }
                 }
             }.driverSurface().navigationTitle("Music").navigationBarTitleDisplayMode(.inline)
-             .fullScreenCover(isPresented:$searching){SearchScreen()}
+             .fullScreenCover(isPresented:$searching){SearchScreen().overlay {RidePreferenceAlert(store:store)}}
         }
     }
 }
@@ -960,10 +999,6 @@ struct Options: View {
                     Text("https://zypkc.com/scan")
                 }
                 Button("Allow Apple Music"){Task{await store.authorize()}}
-                Section("Speed limits"){
-                    Text("Kansas City area · December 2026. Posted road signs take priority. A dash means the limit is unknown.")
-                    Link("© OpenStreetMap contributors · ODbL",destination:URL(string:"https://www.openstreetmap.org/copyright")!)
-                }
                 Button("Sign out",role:.destructive){store.signOut()}.disabled(store.snapshot?.service==true)
             }.driverSurface().navigationTitle("Settings")
         }

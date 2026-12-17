@@ -5,13 +5,111 @@ let key = admin ? localStorage.driverKey : '',
   busy = false,
   stamp = ''
 const id = (localStorage.riderId ||= crypto.randomUUID())
-let scanEpoch
+const isScan = !admin && location.pathname === '/scan'
+let scanEpoch = isScan ? history.state?.rideEpoch : undefined
+let freshScan =
+  isScan &&
+  !scanEpoch &&
+  (performance.getEntriesByType('navigation')[0]?.type || 'navigate') ===
+    'navigate'
+let playingView = false
+if (isScan) {
+  document.body.classList.add('inCar')
+  document.title = 'Ride Menu · ZYPKC'
+  $('rideMenu').before($('account'))
+  $('letsRide').onclick = () =>
+    submitMenu(Number($('choices').querySelector(':checked').value))
+  $('skipMenu').onclick = () => submitMenu(null)
+  $('openMusic').onclick = () => {
+    playingView = !playingView
+    draw()
+    window.scrollTo(0, 0)
+  }
+  const banner = document.querySelector('.portrait img')
+  function contact() {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 320
+    canvas
+      .getContext('2d')
+      .drawImage(banner, 1080, 108, 520, 520, 0, 0, 320, 320)
+    const photo = canvas.toDataURL('image/jpeg', 0.88).split(',')[1]
+    const card = [
+      'BEGIN:VCARD',
+      'VERSION:3.0',
+      'N:;Driver Brent;;;',
+      'FN:Driver Brent – ZYPKC',
+      'ORG:ZYPKC',
+      'TEL;TYPE=CELL:+18164905539',
+      'EMAIL:driverbrent@zypkc.com',
+      'URL:https://www.zypkc.com',
+      ('PHOTO;ENCODING=b;TYPE=JPEG:' + photo).match(/.{1,72}/g).join('\r\n '),
+      'END:VCARD',
+      '',
+    ].join('\r\n')
+    $('contactBrent').href = URL.createObjectURL(
+      new Blob([card], { type: 'text/vcard' }),
+    )
+  }
+  if (banner.naturalWidth) contact()
+  else banner.addEventListener('load', contact, { once: true })
+}
+async function submitMenu(choice) {
+  if (!scanEpoch || scanEpoch !== s.joinEpoch) return
+  $('letsRide').disabled = $('skipMenu').disabled = true
+  await send('join', { intent: 'joinMusic', epoch: scanEpoch, choice })
+  $('skipMenu').disabled = false
+  $('letsRide').disabled = !$('choices').querySelector(':checked')
+  if (s.joined && s.menuDone) window.scrollTo(0, 0)
+}
+function drawScan() {
+  const ended = !!scanEpoch && scanEpoch !== s.joinEpoch
+  const menu = !ended && !!scanEpoch && !s.menuDone
+  const active = !ended && !!s.joined
+  if (menu && s.rideTypes && !$('choices').children.length) {
+    $('choices').innerHTML = s.rideTypes
+      .map(
+        ([icon, name, line], i) =>
+          '<label><input type="radio" name="vibe" value="' +
+          i +
+          '"><span>' +
+          esc(icon) +
+          '</span><span><strong>' +
+          esc(name) +
+          '</strong>' +
+          esc(line) +
+          '</span></label>',
+      )
+      .join('')
+    $('choices').onchange = () => ($('letsRide').disabled = false)
+  }
+  if (!active) playingView = false
+  document.body.classList.toggle('choosing', menu)
+  document.body.classList.toggle('finished', ended)
+  document.body.classList.toggle('playingView', playingView)
+  $('rideMenu').hidden = !menu
+  $('account').hidden = ended || playingView || (menu && active)
+  $('contactBrent').hidden = menu || playingView || !(ended || active)
+  $('openMusic').hidden = !active || menu
+  $('openMusic').textContent = playingView ? '‹ Back to ride' : 'Play Music'
+  $('controls').hidden = ended || menu || (active && !s.disabled)
+  if (ended) {
+    document.querySelector('.intro h1').innerHTML =
+      'Thank you for riding<br>with <em>Driver Brent!</em>'
+    $('badge').textContent = 'RIDE COMPLETE'
+    $('player').replaceChildren()
+    $('queue').replaceChildren()
+    $('search').hidden = true
+    document.title = 'Thank you · ZYPKC'
+  } else if (active && !menu) document.title = 'Your ride · ZYPKC'
+}
 const esc = (v) =>
   String(v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';')
 const btn = (name, op, arg = '') =>
   `<button type="button" data-op="${op}" data-arg="${esc(arg)}">${name}</button>`
 function draw() {
   if (!admin && s.joinEpoch && !scanEpoch) scanEpoch = s.joinEpoch
+  if (isScan && scanEpoch && !history.state?.rideEpoch)
+    history.replaceState({ rideEpoch: scanEpoch }, '')
   const canJoin = s.service && scanEpoch && scanEpoch === s.joinEpoch
   $('badge').textContent = s.driver
     ? 'DRIVER'
@@ -21,10 +119,10 @@ function draw() {
   const access = s.driver || (s.joined && !s.disabled),
     t = s.now
   $('controls').innerHTML = s.driver
-    ? `<h2>${s.service ? 'Service active' : 'Off duty'}</h2>${s.service ? '' : btn('Start service','service')}${s.service && s.people?.length ? btn('End ride', 'end') + btn(s.disabled ? 'Enable controls' : 'Disable controls', 'disable') : ''}<details><summary>Settings</summary>${s.service ? btn('End service','service') : ''}${btn('Sign out', 'logout')}</details>`
+    ? `<h2>${s.service ? 'Service active' : 'Off duty'}</h2>${s.service ? '' : btn('Start service', 'service')}${s.service && s.people?.length ? btn('End ride', 'end') + btn(s.disabled ? 'Enable controls' : 'Disable controls', 'disable') : ''}<details><summary>Settings</summary>${s.service ? btn('End service', 'service') : ''}${btn('Sign out', 'logout')}</details>`
     : s.joined
       ? `<h3>Welcome aboard.</h3><p>${s.disabled ? 'Controls paused by driver.' : 'Choose a song below. Your request plays through Brent’s phone.'}</p>`
-      : `<h3>Welcome aboard.</h3><p>${!s.service ? 'Music opens when Brent starts service.' : canJoin ? 'Choose the music for this ride. No account needed.' : 'Scan the headrest code again for your next ride.'}</p>${canJoin ? btn('Join music', 'join') : ''}`
+      : `<h3>Welcome aboard.</h3><p>${!s.service ? 'Music opens when Brent starts service.' : canJoin ? 'Choose the music for this ride. No account needed.' : 'Scan the headrest code again for your next ride.'}</p>${canJoin ? btn('Play Music', 'join') : ''}`
   $('search').hidden = !access
   if (!access) {
     $('results').innerHTML = ''
@@ -76,6 +174,7 @@ function draw() {
           )
           .join('')
       : '')
+  if (isScan) drawScan()
   if (s.driver && window.webkit?.messageHandlers?.player) {
     const event = {
       id: t?.id || '',
@@ -114,7 +213,12 @@ async function send(op, extra = {}) {
         'X-Rider': id,
         ...(key ? { 'X-Driver-Key': key } : {}),
       },
-      body: JSON.stringify({ op, epoch: s.epoch, ...extra }),
+      body: JSON.stringify({
+        op,
+        epoch: s.epoch,
+        menu: isScan && !$('choices').children.length,
+        ...extra,
+      }),
     })
     const data = await r.json()
     if (r.status === 401) {
@@ -123,7 +227,7 @@ async function send(op, extra = {}) {
       login()
     }
     if (!r.ok) {
-      if (op === 'join') await showOffline()
+      if (op === 'join' && !isScan) await showOffline()
       throw Error(data.error)
     }
     if (data.driver) localStorage.driverKey = key
@@ -142,6 +246,15 @@ async function send(op, extra = {}) {
       $('player').scrollIntoView()
     }
     s = data
+    if (isScan && op === 'state' && freshScan && !document.hidden) {
+      freshScan = false
+      if (s.joinEpoch && !s.joined && id === localStorage.riderId) {
+        scanEpoch = s.joinEpoch
+        history.replaceState({ rideEpoch: scanEpoch }, '')
+        await send('scan', { intent: 'savedMusic', epoch: scanEpoch })
+        return
+      }
+    }
     draw()
   } catch (e) {
     $('error').textContent = e.message
@@ -285,7 +398,10 @@ document.onclick = (e) => {
   send(op, { id: arg, qid: arg, num: Number(arg) })
 }
 window.trackEnded = (qid) => send('finished', { qid })
-send('state')
+if (!isScan || !document.hidden) send('state')
+document.addEventListener('visibilitychange', () => {
+  if (isScan && !document.hidden) send('state')
+})
 setInterval(() => {
   if (!document.hidden && (!admin || key)) send('state')
 }, 2500)
