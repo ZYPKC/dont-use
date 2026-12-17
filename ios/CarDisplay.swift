@@ -4,7 +4,127 @@ import SwiftUI
 
 // The signing pipeline registers this scene only for navigation profiles.
 @MainActor
-final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate {
+final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMapTemplateDelegate {
+    private let store=DispatchStore.shared
+    private let guide=RoadGuide.shared
+    private let template=CPMapTemplate()
+    private var session:CPNavigationSession?
+    private var trip:CPTrip?
+    private var leg=""
+    private var instruction=""
+    private var canceled=""
+    private var controls=""
+    private var working=false
+    private var confirmUntil=Date.distantPast
+    private var ticking:Task<Void,Never>?
+    private lazy var alternate:CPMapButton = {
+        let button=CPMapButton { [weak self] _ in self?.guide.alternate() }
+        button.image=UIImage(systemName:"arrow.triangle.branch")
+        return button
+    }()
+    private var current:Pickup? {
+        store.trips.first{["riding","on the way","arrived"].contains($0.status)} ?? store.upcoming
+    }
+    private func estimates(_ meters:Double,_ seconds:Double)->CPTravelEstimates {
+        let distance=Measurement(value:meters,unit:UnitLength.meters)
+        return CPTravelEstimates(distanceRemaining:distance.converted(to:meters<160 ? .feet:.miles),timeRemaining:max(0,seconds))
+    }
+    private func finish(){
+        session?.finishTrip()
+        session=nil;trip=nil;leg="";instruction=""
+    }
+    func mapTemplateDidCancelNavigation(_ mapTemplate:CPMapTemplate) {
+        canceled=guide.key
+        session?.cancelTrip()
+        session=nil;trip=nil;leg="";instruction=""
+    }
+    private func refresh(){
+        let ride=current
+        refreshButtons(ride)
+        guard let ride,["riding","on the way"].contains(ride.status),
+              guide.key.hasPrefix(ride.id+":"),let target=guide.target else{
+            if session != nil {finish()}
+            alternate.isHidden=true
+            if guide.key.isEmpty {canceled=""}
+            return
+        }
+        if leg != guide.key {finish()}
+        alternate.isHidden=guide.path==nil
+        alternate.isEnabled = !guide.fetching
+        guard canceled != guide.key,let path=guide.path else{return}
+        if session==nil {
+            let place=MKMapItem(placemark:MKPlacemark(coordinate:target))
+            place.name=guide.label
+            let choice=CPRouteChoice(summaryVariants:[path.name.isEmpty ? guide.label:path.name],
+                additionalInformationVariants:[guide.label],selectionSummaryVariants:[guide.label])
+            let route=CPTrip(origin:MKMapItem.forCurrentLocation(),destination:place,routeChoices:[choice])
+            trip=route
+            leg=guide.key
+            session=template.startNavigationSession(for:route)
+        }
+        guard let session,let trip else{return}
+        let info=guide.message.isEmpty ? guide.direction:guide.message
+        let identity=path.id.uuidString+info+guide.then
+        let turnTime=guide.seconds*min(1,guide.remaining/max(1,guide.meters))
+        let next=estimates(guide.remaining,turnTime)
+        if identity != instruction {
+            let maneuver=CPManeuver()
+            maneuver.symbolImage=UIImage(systemName:guide.arrow)
+            maneuver.instructionVariants=[info]
+            maneuver.initialTravelEstimates=next
+            var turns=[maneuver]
+            if !guide.then.isEmpty && guide.message.isEmpty {
+                let second=CPManeuver()
+                second.instructionVariants=[guide.then]
+                turns.append(second)
+            }
+            session.upcomingManeuvers=turns
+            instruction=identity
+        }
+        if let first=session.upcomingManeuvers.first {session.updateEstimates(next,for:first)}
+        template.updateEstimates(estimates(guide.meters,guide.seconds),for:trip)
+    }
+    private func refreshButtons(_ ride:Pickup?){
+        guard let ride else{
+            if !controls.isEmpty {template.trailingNavigationBarButtons=[];controls=""}
+            return
+        }
+        let stop=UserDefaults.standard.string(forKey:"activeRideStop") ?? ""
+        let index=stop.hasPrefix(ride.id+":") ? Int(stop.dropFirst(ride.id.count+1)) ?? 0:0
+        let confirm=confirmUntil>Date()
+        let resume = !canceled.isEmpty && canceled==guide.key
+        let token=[ride.id,ride.status,ride.payment,stop,String(confirm),String(working),String(store.connected),String(resume),store.error].joined(separator:"|")
+        if token==controls {return}
+        controls=token
+        let title:String
+        switch ride.status {
+        case "approved": title="Go Enroute"
+        case "on the way": title="Arrived"
+        case "arrived": title=ride.paid ? "Start Ride":"Payment due"
+        default: title=index<ride.stops.count ? "Next stop":confirm ? "Confirm End":"End Ride"
+        }
+        let action=CPBarButton(title:working ? "Updating…":title){[weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.working,self.current?.id==ride.id,self.current?.status==ride.status else{return}
+                self.working=true
+                defer {self.working=false;self.refresh()}
+                if ride.status=="riding" {
+                    if index<ride.stops.count {
+                        UserDefaults.standard.set(ride.id+":"+String(index+1),forKey:"activeRideStop")
+                    } else if confirm && self.confirmUntil>Date(),let epoch=self.store.snapshot?.epoch {
+                        self.confirmUntil = .distantPast
+                        await self.store.endRide(ride.id,session:epoch)
+                    } else {self.confirmUntil=Date().addingTimeInterval(8)}
+                } else if let next=["approved":"on the way","on the way":"arrived","arrived":"riding"][ride.status] {
+                    await self.store.call("status",["trip":ride.id,"status":next,"early":next=="riding"])
+                }
+            }
+        }
+        action.isEnabled = !working && store.connected && (ride.status != "arrived" || ride.paid) && ride.deferred != true
+        let name=CPBarButton(title:resume ? "Resume":ride.name){[weak self] _ in self?.canceled=""}
+        name.isEnabled=resume
+        template.trailingNavigationBarButtons=[action,name]
+    }
     private var controller:CPInterfaceController?
     private var display:CPWindow?
     private var monitor:Task<Void,Never>?
@@ -14,12 +134,25 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate {
         let store=DispatchStore.shared
         let map=CarDisplay().environmentObject(store).preferredColorScheme(.dark)
         window.rootViewController=UIHostingController(rootView:map)
-        interfaceController.setRootTemplate(CPMapTemplate(),animated:false,completion:nil)
+        template.mapDelegate=self
+        template.mapButtons=[alternate]
+        alternate.isHidden=true
+        template.automaticallyHidesNavigationBar=false
+        interfaceController.setRootTemplate(template,animated:false){[weak self] success,_ in
+            guard let self,success else{return}
+            self.ticking=Task { [weak self] in
+                while !Task.isCancelled {
+                    self?.refresh()
+                    do {try await Task.sleep(for:.seconds(1))} catch {return}
+                }
+            }
+        }
         monitor=Task {await store.loop()}
     }
     func templateApplicationScene(_ scene:CPTemplateApplicationScene,didDisconnectInterfaceController interfaceController:CPInterfaceController,from window:CPWindow) {
         monitor?.cancel()
         monitor=nil
+        ticking?.cancel();ticking=nil;finish();controls=""
         window.rootViewController=nil
         display=nil
         controller=nil
@@ -143,7 +276,7 @@ private struct CarDisplay:View {
                     UserAnnotation()
                 }.mapControls {}
             }
-            SpeedBadges().padding(.leading,12).padding(.bottom,12)
+
         }.allowsHitTesting(false)
     }
 }

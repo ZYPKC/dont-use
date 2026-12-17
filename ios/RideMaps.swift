@@ -161,17 +161,17 @@ struct RideMap:View {
                     UserAnnotation()
                     Marker("Pickup",systemImage:"figure.wave",coordinate:point).tint(.green)
                     if let route=store.approachRoute {
-                        MapPolyline(route.polyline).stroke(Color.brandGold,lineWidth:6)
+                        MapPolyline(route.line).stroke(Color.brandGold,lineWidth:6)
                     }
                 }.mapControls {MapUserLocationButton();MapCompass()}
-                 .id(store.approachRoute.map { ObjectIdentifier($0) })
+                 .id(store.approachRoute?.id)
             } else if trip.status=="on the way",let point=pickupTarget {
-                RoadGuidance(target:point,label:"Pickup",carDisplay:carDisplay).id("pickup"+trip.id)
+                RoadGuidance(key:trip.id+":pickup",target:point,label:"Pickup",carDisplay:carDisplay).id("pickup"+trip.id)
             } else if let line, trip.status != "on the way" {
                 if navigating {
                     let destinations=line.legs.compactMap{$0.last}
                     if destinations.indices.contains(stop) {
-                        RoadGuidance(target:destinations[stop],label:stop<trip.stops.count ? "Stop \(stop+1)" : "Drop-off",carDisplay:carDisplay)
+                        RoadGuidance(key:trip.id+":leg"+String(stop),target:destinations[stop],label:stop<trip.stops.count ? "Stop \(stop+1)" : "Drop-off",carDisplay:carDisplay)
                             .id(trip.id+String(stop))
                     }
                 } else {RouteDrawing(line:line)}
@@ -206,84 +206,343 @@ struct RideMap:View {
         }
     }
 }
-struct RoadGuidance:View {
-    let target:CLLocationCoordinate2D
-    let label:String
-    var carDisplay=false
-    @State private var route:MKRoute?
-    @State private var notice=""
-    @State private var camera:MapCameraPosition = .userLocation(followsHeading:true,fallback:.automatic)
-    @State private var stepIndex=0
-    @State private var distance=0.0
-    private var turns:[MKRoute.Step] {route?.steps.filter{!$0.instructions.isEmpty && $0.polyline.pointCount>1} ?? []}
-    var body:some View {
-        Map(position:$camera) {
-            UserAnnotation()
-            Marker(label,coordinate:target).tint(.red)
-            if let route {MapPolyline(route.polyline).stroke(Color.brandGold,lineWidth:6)}
-        }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll))
-         .mapControls {MapUserLocationButton();MapCompass()}.safeAreaPadding(.top,carDisplay ? 48:110)
-         .overlay(alignment:.top){
-            VStack(alignment:.leading,spacing:3){
-                if !notice.isEmpty {Text(notice).font(.callout)}
-                else if turns.indices.contains(stepIndex) {
-                    Text(label+" · "+MKDistanceFormatter().string(fromDistance:distance)).font(.caption.bold()).foregroundStyle(Color.brandGold)
-                    Text(turns[stepIndex].instructions).font(.headline)
-                } else {Text(label).font(.headline)}
-            }.padding(12).background(Color.plum.opacity(0.95),in:RoundedRectangle(cornerRadius:16))
-             .padding(.horizontal,16).padding(.top,carDisplay ? 6:58)
-         }
-         .task { await follow() }
+struct TrafficRoutes: Decodable {
+    let routes:[TrafficRoute]
+}
+struct TrafficRoute: Decodable {
+    struct Step:Decodable {
+        let instruction:String
+        let seconds:Double
+        let points:[[Double]]
     }
-    // Compare the current GPS fix to the segments of each route step.
-    private func closest(_ fix:CLLocation)->(index:Int,offset:Double,remaining:Double)? {
-        let p=MKMapPoint(fix.coordinate)
-        var best:(index:Int,offset:Double,remaining:Double)?
-        for (index,turn) in turns.enumerated() {
-            let line=turn.polyline, pts=line.points()
-            var remaining=0.0
-            for i in stride(from:line.pointCount-1,through:1,by:-1) {
-                let a=pts[i-1],b=pts[i],dx=b.x-a.x,dy=b.y-a.y
-                let length=dx*dx+dy*dy
-                if length==0 {continue}
-                let part=min(1,max(0,((p.x-a.x)*dx+(p.y-a.y)*dy)/length))
-                let nearest=MKMapPoint(x:a.x+part*dx,y:a.y+part*dy)
-                let offset=p.distance(to:nearest)
-                if offset < (best?.offset ?? .infinity) {best=(index,offset,remaining+nearest.distance(to:b))}
-                remaining+=a.distance(to:b)
+    let name:String
+    let seconds:Double
+    let steps:[Step]
+}
+extension DispatchStore {
+    func traffic(from fix:CLLocation,to target:CLLocationCoordinate2D) async throws -> [RoadPath] {
+        let response=try await dispatchRequest("trafficRoutes",[
+            "origin":[fix.coordinate.latitude,fix.coordinate.longitude],
+            "destination":[target.latitude,target.longitude]
+        ],as:TrafficRoutes.self)
+        return response.routes.compactMap{RoadPath($0)}.sorted{$0.seconds < $1.seconds}
+    }
+}
+
+struct RoadPath {
+    struct Segment {
+        let a,b:MKMapPoint
+        let start,length:Double
+    }
+    struct Turn {
+        let text:String
+        let end,seconds:Double
+    }
+    struct Match {
+        let offset,progress:Double
+        let segment:Int
+    }
+    let id=UUID()
+    let name:String
+    let seconds:Double
+    let line:MKPolyline
+    private(set) var segments=[Segment]()
+    private(set) var turns=[Turn]()
+    private(set) var length=0.0
+    init?(_ route:TrafficRoute) {
+        name=route.name
+        seconds=route.seconds
+        var points=[CLLocationCoordinate2D]()
+        var elapsed=0.0
+        for step in route.steps {
+            for pair in step.points where pair.count==2 {
+                let point=CLLocationCoordinate2D(latitude:pair[0],longitude:pair[1])
+                guard CLLocationCoordinate2DIsValid(point) else{return nil}
+                if let last=points.last {
+                    let a=MKMapPoint(last),b=MKMapPoint(point),d=a.distance(to:b)
+                    if d<0.1 {continue}
+                    segments.append(Segment(a:a,b:b,start:length,length:d))
+                    length+=d
+                }
+                points.append(point)
             }
+            elapsed+=step.seconds
+            if !step.instruction.isEmpty {turns.append(Turn(text:step.instruction,end:length,seconds:elapsed))}
+        }
+        guard points.count>1,length>0 else{return nil}
+        line=MKPolyline(coordinates:points,count:points.count)
+    }
+    func match(_ point:MKMapPoint,after minimum:Double=0)->Match {
+        var best=Match(offset:.infinity,progress:0,segment:0)
+        for (i,s) in segments.enumerated() where s.start+s.length>=minimum {
+            let dx=s.b.x-s.a.x,dy=s.b.y-s.a.y
+            let f=min(1,max(0,((point.x-s.a.x)*dx+(point.y-s.a.y)*dy)/(dx*dx+dy*dy)))
+            let offset=point.distance(to:MKMapPoint(x:s.a.x+dx*f,y:s.a.y+dy*f))
+            if offset<best.offset {best=Match(offset:offset,progress:s.start+f*s.length,segment:i)}
         }
         return best
     }
-    @MainActor private func follow() async {
+    // Compare actual roads, since two alternatives can share a highway name.
+    func diverges(from old:RoadPath)->Bool {
+        for i in stride(from:0,to:segments.count,by:max(1,segments.count/160)) {
+            if old.match(segments[i].a).offset>45 {return true}
+        }
+        return false
+    }
+}
+
+@MainActor final class RoadGuide:ObservableObject {
+    static let shared=RoadGuide()
+    @Published private(set) var path:RoadPath?
+    @Published private(set) var fix:CLLocation?
+    @Published private(set) var heading=0.0
+    @Published private(set) var direction="Finding route…"
+    @Published private(set) var then=""
+    @Published private(set) var remaining=0.0
+    @Published private(set) var meters=0.0
+    @Published private(set) var seconds=0.0
+    @Published private(set) var message=""
+    @Published private(set) var fetching=false
+    private(set) var target:CLLocationCoordinate2D?
+    private(set) var label=""
+    private(set) var key=""
+    private var clients=Set<UUID>()
+    private var loop:Task<Void,Never>?
+    private var request:Task<Void,Never>?
+    private var refresh=Date.distantPast
+    private var manual=false
+    private var progress=0.0
+    private var clearAt=Date.distantPast
+    private var offRoad=0
+    var arrow:String {
+        let text=direction.lowercased()
+        if text.contains("u-turn"){return text.contains("right") ? "arrow.uturn.right":"arrow.uturn.left"}
+        if text.contains("roundabout"){return "arrow.triangle.2.circlepath"}
+        if text.contains("left"){return "arrow.turn.up.left"}
+        if text.contains("right"){return "arrow.turn.up.right"}
+        if text.contains("destination"){return "flag.checkered"}
+        return "arrow.up"
+    }
+    func attach(_ token:UUID,key:String,target:CLLocationCoordinate2D,label:String){
+        if self.key != key {
+            stop()
+            self.key=key
+            self.target=target
+            self.label=label
+            loop=Task {await self.follow(target)}
+        }
+        clients.insert(token)
+    }
+    func detach(_ token:UUID){
+        clients.remove(token)
+        if clients.isEmpty {stop()}
+    }
+    private func stop(){
+        loop?.cancel(); request?.cancel()
+        clients.removeAll()
+        key="";target=nil;path=nil;fix=nil;progress=0;heading=0
+        meters=0;seconds=0;remaining=0;offRoad=0
+        fetching=false;manual=false;refresh = .distantPast
+        direction="Finding route…";then="";message=""
+    }
+    private func banner(_ text:String) {
+        message=text;clearAt=Date().addingTimeInterval(6)
+    }
+    func alternate(){
+        guard let fix,let target,abs(fix.timestamp.timeIntervalSinceNow)<10 else{banner("Waiting for GPS");return}
+        calculate(fix,target,alternate:path != nil)
+    }
+    private func calculate(_ start:CLLocation,_ target:CLLocationCoordinate2D,alternate:Bool){
+        guard !fetching else{return}
+        fetching=true
+        refresh=Date().addingTimeInterval(15)
+        if alternate {banner("Checking other roads…")}
+        request=Task {
+            defer {if !Task.isCancelled {self.fetching=false}}
+            do {
+                let choices=try await DispatchStore.shared.traffic(from:start,to:target)
+                try Task.checkCancellation()
+                guard let fastest=choices.first else{throw URLError(.badServerResponse)}
+                let next:RoadPath
+                if alternate,let current=path {
+                    guard let other=choices.first(where:{$0.diverges(from:current)}) else{
+                        banner("No other route available")
+                        refresh=Date().addingTimeInterval(75)
+                        return
+                    }
+                    next=other
+                    manual=true
+                    banner(other.name.isEmpty ? "Alternate route selected":"Via "+other.name)
+                } else {
+                    next=fastest
+                    manual=false
+                    message=""
+                }
+                path=next
+                progress=0;offRoad=0
+                refresh=Date().addingTimeInterval(90)
+                if let fix {update(fix,target)}
+            } catch {
+                if !Task.isCancelled {banner(path==nil ? "Route unavailable · Retrying":"Keeping current route")}
+            }
+        }
+    }
+    private func update(_ location:CLLocation,_ target:CLLocationCoordinate2D){
+        let near=location.distance(from:CLLocation(latitude:target.latitude,longitude:target.longitude))<25
+        if near {
+            direction="Near "+label;then="";remaining=0;meters=0;seconds=0
+            return
+        }
+        guard let path else {
+            if Date()>=refresh {calculate(location,target,alternate:false)}
+            return
+        }
+        let match=path.match(MKMapPoint(location.coordinate),after:max(0,progress-40))
+        if match.offset>max(40,location.horizontalAccuracy*1.3) {
+            offRoad+=1
+            if offRoad>=3 && !fetching {
+                banner("Recalculating…")
+                refresh = .distantPast
+                calculate(location,target,alternate:false)
+                offRoad=0
+            }
+            return
+        }
+        offRoad=0
+        progress=max(progress,match.progress)
+        meters=max(0,path.length-progress)
+        if location.course<0 || location.speed<1.5 {
+            let s=path.segments[match.segment]
+            heading=atan2(s.b.x-s.a.x,s.a.y-s.b.y)*180/Double.pi
+        }
+        if let i=path.turns.firstIndex(where:{$0.end>progress+3}) {
+            let turn=path.turns[i]
+            direction=turn.text
+            remaining=turn.end-progress
+            then=i+1<path.turns.count ? path.turns[i+1].text:""
+            let start=i>0 ? path.turns[i-1].end:0
+            let elapsed=i>0 ? path.turns[i-1].seconds:0
+            let fraction=(progress-start)/max(1,turn.end-start)
+            seconds=max(0,path.seconds-elapsed-fraction*(turn.seconds-elapsed))
+        } else {
+            direction="Continue to "+label;remaining=meters;then=""
+            seconds=path.seconds*meters/path.length
+        }
+        if !manual && Date()>=refresh {calculate(location,target,alternate:false)}
+    }
+    private func follow(_ target:CLLocationCoordinate2D) async {
         let gps=CLLocationManager()
         gps.activityType = .automotiveNavigation
         gps.desiredAccuracy=kCLLocationAccuracyBestForNavigation
         if gps.authorizationStatus == .notDetermined {gps.requestWhenInUseAuthorization()}
+        gps.allowsBackgroundLocationUpdates=true
         gps.startUpdatingLocation()
         defer {gps.stopUpdatingLocation()}
-        var lastRequest=Date.distantPast
         while !Task.isCancelled {
-            if let fix=gps.location,fix.horizontalAccuracy>=0,fix.horizontalAccuracy<65,abs(fix.timestamp.timeIntervalSinceNow)<12 {
-                let match=closest(fix)
-                if fix.distance(from:CLLocation(latitude:target.latitude,longitude:target.longitude))<25 {
-                    notice=label=="Pickup" ? "Near pickup · Tap Arrived when parked" : "Near "+label
-                } else if let match,match.offset<55 {
-                    notice="";stepIndex=match.index;distance=match.remaining
-                } else if Date().timeIntervalSince(lastRequest)>12 {
-                    notice=route==nil ? "Finding route…" : "Updating route…"
-                    lastRequest=Date()
-                    let request=MKDirections.Request()
-                    request.source=MKMapItem(placemark:MKPlacemark(coordinate:fix.coordinate))
-                    request.destination=MKMapItem(placemark:MKPlacemark(coordinate:target))
-                    request.transportType = .automobile
-                    do {
-                        route=try await MKDirections(request:request).calculate().routes.first
-                        if route==nil {notice="Directions unavailable. Retrying…"}
-                    } catch {notice="Directions unavailable. Retrying…"}
-                } else if route != nil {notice="Checking route…"}
-            } else {notice=gps.authorizationStatus == .denied ? "Enable Location in Settings." : "Waiting for GPS…"}
-            do {try await Task.sleep(for:.seconds(1))} catch {return}
+            if Date()>clearAt {message=""}
+            if let position=gps.location,position.horizontalAccuracy>=0,position.horizontalAccuracy<55,abs(position.timestamp.timeIntervalSinceNow)<10 {
+                if fix?.timestamp != position.timestamp {
+                    if position.course>=0 && position.speed>=1.5 {heading=position.course}
+                    update(position,target)
+                    fix=position
+                } else if path==nil && Date()>=refresh {update(position,target)}
+            } else {banner(gps.authorizationStatus == .denied ? "Enable Location in Settings":"Waiting for GPS")}
+            do {try await Task.sleep(for:.milliseconds(500))} catch {return}
+        }
+    }
+}
+
+struct RoadGuidance:View {
+    let key:String
+    let target:CLLocationCoordinate2D
+    let label:String
+    let carDisplay:Bool
+    @ObservedObject private var guide=RoadGuide.shared
+    @State private var token=UUID()
+    @State private var camera:MapCameraPosition = .userLocation(fallback:.automatic)
+    @State private var following=true
+    private var violet:Color {Color(red:0.43,green:0.26,blue:1)}
+    private func distance(_ meters:Double)->String {
+        meters<160 ? String(Int((meters*3.28084/10).rounded())*10)+" ft":String(format:"%.1f mi",meters/1609.344)
+    }
+    private func track(){
+        guard following,let fix=guide.fix else{return}
+        let angle=guide.heading * .pi/180
+        let p=MKMapPoint(fix.coordinate)
+        let range=min(1350,max(420,fix.speed*40))
+        let lead=range*0.16*MKMapPointsPerMeterAtLatitude(fix.coordinate.latitude)
+        let center=MKMapPoint(x:p.x+sin(angle)*lead,y:p.y-cos(angle)*lead)
+        withAnimation(.linear(duration:0.7)){
+            camera = .camera(MapCamera(centerCoordinate:center.coordinate,distance:range,heading:guide.heading,pitch:48))
+        }
+    }
+    var body:some View {
+        Map(position:$camera,interactionModes:carDisplay ? []:[.pan,.zoom]) {
+            if let path=guide.path {
+                MapPolyline(path.line).stroke(.white.opacity(0.75),lineWidth:11)
+                MapPolyline(path.line).stroke(violet,lineWidth:8)
+            }
+            Marker(label,coordinate:target).tint(.red)
+            if let position=guide.fix {
+                Annotation("Vehicle",coordinate:position.coordinate) {
+                    Image(systemName:"location.north.fill")
+                        .font(.system(size:25,weight:.bold)).foregroundStyle(violet)
+                        .rotationEffect(.degrees(following ? 0:guide.heading))
+                        .frame(width:46,height:46).background(.white,in:Circle())
+                        .overlay(Circle().stroke(violet,lineWidth:3)).shadow(radius:5)
+                }.annotationTitles(.hidden)
+            }
+        }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll,showsTraffic:true))
+        .mapControls {}
+        .onAppear {guide.attach(token,key:key,target:target,label:label);track()}
+        .onDisappear {guide.detach(token)}
+        .onChange(of:guide.fix?.timestamp){_,_ in track()}
+        .onChange(of:camera.positionedByUser){_,moved in if moved {following=false}}
+        .overlay(alignment:.topLeading){
+            if !carDisplay {
+                VStack(alignment:.leading,spacing:5){
+                    HStack {
+                        Image(systemName:guide.arrow).font(.title.bold())
+                        if guide.remaining>0 {Text(distance(guide.remaining)).font(.title2.bold()).monospacedDigit()}
+                    }
+                    Text(guide.direction).font(.headline).lineLimit(3)
+                    if !guide.then.isEmpty {
+                        Divider().overlay(.white.opacity(0.4))
+                        Text("Then  "+guide.then).font(.subheadline).lineLimit(2)
+                    }
+                }.foregroundStyle(.white).padding(13).frame(maxWidth:256,alignment:.leading)
+                    .background(Color(red:0,green:0.36,blue:0.39),in:RoundedRectangle(cornerRadius:17))
+                    .shadow(radius:4).padding(.leading,12).padding(.top,56)
+            }
+        }
+        .overlay(alignment:.trailing){
+            if !carDisplay {
+                VStack(spacing:12){
+                    Button {following=true;track()} label:{
+                        Image(systemName:"location.fill").frame(width:50,height:50).background(Color.plum,in:Circle())
+                    }.accessibilityLabel("Follow vehicle")
+                    Button {guide.alternate()} label:{
+                        VStack(spacing:3){
+                            Image(systemName:"arrow.triangle.branch").font(.title2)
+                            Text("Reroute").font(.caption2.bold())
+                        }.frame(width:68,height:62).background(Color.plum,in:RoundedRectangle(cornerRadius:16))
+                    }.disabled(guide.fetching || guide.path==nil)
+                }.foregroundStyle(.white).padding(.trailing,10)
+            }
+        }
+        .overlay(alignment:.bottom){
+            VStack(spacing:8){
+                if !guide.message.isEmpty && !carDisplay {
+                    Text(guide.message).font(.subheadline.bold()).padding(10).background(Color.plum,in:Capsule())
+                }
+                if guide.path != nil && !carDisplay {
+                    HStack(spacing:15){
+                        Text(Date().addingTimeInterval(guide.seconds).formatted(date:.omitted,time:.shortened))
+                        Text(String(Int(ceil(guide.seconds/60)))+" min")
+                        Text(distance(guide.meters))
+                    }.font(.subheadline.bold().monospacedDigit()).padding(13).background(Color.plum,in:RoundedRectangle(cornerRadius:14))
+                }
+            }.foregroundStyle(.white).padding(.leading,56).padding(.bottom,36)
         }
     }
 }

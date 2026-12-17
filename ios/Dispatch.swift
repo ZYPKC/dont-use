@@ -103,7 +103,7 @@ final class DispatchStore: NSObject, ObservableObject {
     static let shared=DispatchStore()
     @Published var pickupScreen:PickupPresentation?
     @Published var departureDate:Date?
-    @Published var approachRoute:MKRoute?
+    @Published var approachRoute:RoadPath?
     @Published var approachTarget:CLLocationCoordinate2D?
     @Published var departureText=""
     @Published var alertWarning=""

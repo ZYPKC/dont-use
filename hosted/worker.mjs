@@ -520,6 +520,10 @@ async function serve(req, env) {
         account.capabilities?.card_payments === 'active',
     })
   }
+  if (op === 'trafficRoutes') {
+    guard(driver)
+    return trafficRoutes(env, b)
+  }
   if (op === 'suggest') return suggest(env, b)
   if (op === 'due') {
     guard(driver)

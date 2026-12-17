@@ -34,6 +34,57 @@ async function suggest(env, b) {
       .map((x) => x.displayLines.join(', ')),
   })
 }
+// Navigation uses current traffic. Keep quote and mileage pricing independent.
+async function trafficRoutes(env, b) {
+  function point(pair) {
+    guard(
+      Array.isArray(pair) &&
+        pair.length === 2 &&
+        pair.every(Number.isFinite) &&
+        Math.abs(pair[0]) <= 90 &&
+        Math.abs(pair[1]) <= 180,
+      'Invalid location',
+    )
+    return pair.join(',')
+  }
+  const query = new URLSearchParams({
+    origin: point(b.origin),
+    destination: point(b.destination),
+    transportType: 'Automobile',
+    requestsAlternateRoutes: 'true',
+    lang: 'en-US',
+  })
+  const token = await mapsKey(env)
+  const r = await fetch('https://maps-api.apple.com/v1/directions?' + query, {
+    headers: { Authorization: 'Bearer ' + token },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(9000),
+    cache: 'no-store',
+  })
+  guard(r.ok, 'Traffic routes unavailable')
+  const data = await r.json()
+  const routes = (data.routes || [])
+    .map((route) => {
+      const steps = route.stepIndexes
+        .map((i) => {
+          const step = data.steps[i]
+          return {
+            instruction: step.instructions || '',
+            seconds: step.durationSeconds || 0,
+            points: (data.stepPaths[step.stepPathIndex] || []).map((p) => [
+              p.latitude,
+              p.longitude,
+            ]),
+          }
+        })
+        .filter((step) => step.points.length > 1)
+      return { name: route.name || '', seconds: route.durationSeconds, steps }
+    })
+    .filter((route) => route.steps.length && route.seconds > 0)
+    .sort((a, b) => a.seconds - b.seconds)
+  guard(routes.length, 'No driving route available')
+  return answer({ routes })
+}
 async function drive(env, origin, destination) {
   await mapsKey(env)
   const r = await fetch(

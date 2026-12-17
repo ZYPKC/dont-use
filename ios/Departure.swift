@@ -112,19 +112,14 @@ extension DispatchStore: UNUserNotificationCenterDelegate {
                             approachTarget=target
                         }
                         guard let target else{throw URLError(.badServerResponse)}
-                        let request=MKDirections.Request()
-                        request.source=MKMapItem(placemark:MKPlacemark(coordinate:fix.coordinate))
-                        request.destination=MKMapItem(placemark:MKPlacemark(coordinate:target))
-                        request.transportType = .automobile
-                        request.departureDate=Date()
                         let duration:Double
-                        var approach:MKRoute?
+                        var approach:RoadPath?
                         if fix.distance(from:CLLocation(latitude:target.latitude,longitude:target.longitude))<40 {
                             duration=0
                         } else {
-                            guard let route=try await MKDirections(request:request).calculate().routes.first,route.expectedTravelTime>0 else {throw URLError(.badServerResponse)}
+                            guard let route=try await traffic(from:fix,to:target).first,route.seconds>0 else {throw URLError(.badServerResponse)}
                             approach=route
-                            duration=route.expectedTravelTime
+                            duration=route.seconds
                         }
                         guard !Task.isCancelled,key==departureKey else{return}
                         approachRoute=approach
