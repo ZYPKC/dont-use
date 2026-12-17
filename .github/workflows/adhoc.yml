@@ -12,6 +12,8 @@ jobs:
   sign:
     if: github.ref == 'refs/heads/main'
     runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -25,7 +27,7 @@ jobs:
       - name: Compile iPhone app
         if: inputs.compile_only
         working-directory: ios
-        run: xcodebuild -project ZYPKC.xcodeproj -scheme ZYPKC -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+        run: xcodebuild -project ZYPKC.xcodeproj -scheme ZYPKC -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO SWIFT_OPTIMIZATION_LEVEL=-Onone build
       - name: Sign for registered devices
         if: '!inputs.compile_only'
         env:
