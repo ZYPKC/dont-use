@@ -31,17 +31,21 @@ private struct CarDisplay:View {
     @AppStorage("activeRideStop") private var savedStop=""
     var body:some View {
         ZStack(alignment:.bottomLeading) {
-            if let ride=store.trips.first(where:{["on the way","arrived","riding"].contains($0.status)}) {
+            if let ride=store.trips.first(where:{["on the way","arrived","riding"].contains($0.status)}) ?? store.upcoming {
                 let prefix=ride.id+":"
                 let stop=savedStop.hasPrefix(prefix) ? Int(savedStop.dropFirst(prefix.count)) ?? 0 : 0
-                RideMap(trip:ride,navigating:ride.status != "arrived",stop:max(0,min(stop,ride.stops.count)))
+                RideMap(trip:ride,navigating:["on the way","riding"].contains(ride.status),stop:max(0,min(stop,ride.stops.count)),carDisplay:true)
                     .id(ride.id)
+                if ride.status=="arrived",let arrival=ride.arrival {
+                    PickupCountdown(arrival:arrival,pickup:ride.time)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top).padding(.top,8)
+                }
             } else {
                 Map(initialPosition:.userLocation(followsHeading:true,fallback:.automatic),interactionModes:[]){
                     UserAnnotation()
                 }.mapControls {}
             }
-            SpeedBadges().padding(.leading,14).padding(.bottom,30)
+            SpeedBadges().padding(.leading,12).padding(.bottom,12)
         }.allowsHitTesting(false)
     }
 }

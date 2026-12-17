@@ -37,11 +37,15 @@
             <div class="menuBar"><button id="letsRide" disabled>Let’s Ride</button><button id="skipMenu">Skip</button></div>
           </section>
           <div id="controls"></div>
-          <a class="btn" id="contactBrent" hidden download="Driver-Brent.vcf">Save Driver Brent’s Contact</a>
+          <a class="btn" id="contactBrent" hidden download="Driver-Brent.vcf">
+            <svg class="contactIcon" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="2" width="17" height="20" rx="3"/><path d="M2 7h4M2 12h4M2 17h4M9 17c0-4 8-4 8 0"/><circle cx="13" cy="9" r="2.5"/></svg>
+            <span>Save Driver Brent’s Contact</span>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>
+          </a>
           <div id="riderActions" hidden>
-            <button id="reviewBtn"><span aria-hidden="true">★</span> Leave a Review</button>
-            <button id="suggestBtn"><span aria-hidden="true">✎</span> Make a Suggestion</button>
-            <button id="climateBtn"><span aria-hidden="true">❄</span> Climate Control</button>
+            <button id="climateBtn"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v20M9 4l3 3 3-3M9 20l3-3 3 3M3.34 7l17.32 10M3.34 17 20.66 7M3.5 10.5l4.2-1.1-1.1-4.2M17.4 18.8l-1.1-4.2 4.2-1.1M3.5 13.5l4.2 1.1-1.1 4.2M17.4 5.2l-1.1 4.2 4.2 1.1"/></svg>Climate Control</button>
+            <button id="reviewBtn"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 3 6.4 7 1-5 4.9 1.2 7L12 18l-6.2 3.3 1.2-7-5-4.9 7-1Z"/></svg>Leave a Review</button>
+            <button id="suggestBtn"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 17H9c0-3-4-4-4-8a7 7 0 0 1 14 0c0 4-4 5-4 8ZM10 21h4M12 17v-6m-2-2 2 2 2-2"/></svg>Make a Suggestion</button>
             <p id="rideResponse" role="status"></p>
           </div>
           <a

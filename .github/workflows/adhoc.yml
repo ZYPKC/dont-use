@@ -1,6 +1,11 @@
 name: ZYPKC Ad Hoc
 on:
   workflow_dispatch:
+    inputs:
+      compile_only:
+        description: Compile without signing or installing
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -17,13 +22,19 @@ jobs:
           command -v xcodegen || brew install xcodegen
           cd ios
           xcodegen generate
+      - name: Compile iPhone app
+        if: inputs.compile_only
+        working-directory: ios
+        run: xcodebuild -project ZYPKC.xcodeproj -scheme ZYPKC -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
       - name: Sign for registered devices
+        if: '!inputs.compile_only'
         env:
           P12: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
           PASS: ${{ secrets.IOS_P12_PASSWORD }}
           PROFILE: ${{ secrets.IOS_ADHOC_PROFILE_BASE64 }}
         run: bash ios/adhoc.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: '!inputs.compile_only'
         with:
           name: ZYPKC-Driver
           path: ios/build/AdHoc/*.ipa

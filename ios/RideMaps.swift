@@ -148,6 +148,7 @@ struct RideMap:View {
     let trip:Pickup
     var navigating=false
     var stop=0
+    var carDisplay=false
     @State private var pickupTarget:CLLocationCoordinate2D?
     @State private var line:RideLine?
     @State private var error=""
@@ -165,12 +166,12 @@ struct RideMap:View {
                 }.mapControls {MapUserLocationButton();MapCompass()}
                  .id(store.approachRoute.map { ObjectIdentifier($0) })
             } else if trip.status=="on the way",let point=pickupTarget {
-                RoadGuidance(target:point,label:"Pickup").id("pickup"+trip.id)
+                RoadGuidance(target:point,label:"Pickup",carDisplay:carDisplay).id("pickup"+trip.id)
             } else if let line, trip.status != "on the way" {
                 if navigating {
                     let destinations=line.legs.compactMap{$0.last}
                     if destinations.indices.contains(stop) {
-                        RoadGuidance(target:destinations[stop],label:stop<trip.stops.count ? "Stop \(stop+1)" : "Drop-off")
+                        RoadGuidance(target:destinations[stop],label:stop<trip.stops.count ? "Stop \(stop+1)" : "Drop-off",carDisplay:carDisplay)
                             .id(trip.id+String(stop))
                     }
                 } else {RouteDrawing(line:line)}
@@ -208,6 +209,7 @@ struct RideMap:View {
 struct RoadGuidance:View {
     let target:CLLocationCoordinate2D
     let label:String
+    var carDisplay=false
     @State private var route:MKRoute?
     @State private var notice=""
     @State private var camera:MapCameraPosition = .userLocation(followsHeading:true,fallback:.automatic)
@@ -220,7 +222,7 @@ struct RoadGuidance:View {
             Marker(label,coordinate:target).tint(.red)
             if let route {MapPolyline(route.polyline).stroke(Color.brandGold,lineWidth:6)}
         }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll))
-         .mapControls {MapUserLocationButton();MapCompass()}.safeAreaPadding(.top,110)
+         .mapControls {MapUserLocationButton();MapCompass()}.safeAreaPadding(.top,carDisplay ? 48:110)
          .overlay(alignment:.top){
             VStack(alignment:.leading,spacing:3){
                 if !notice.isEmpty {Text(notice).font(.callout)}
@@ -229,7 +231,7 @@ struct RoadGuidance:View {
                     Text(turns[stepIndex].instructions).font(.headline)
                 } else {Text(label).font(.headline)}
             }.padding(12).background(Color.plum.opacity(0.95),in:RoundedRectangle(cornerRadius:16))
-             .padding(.horizontal,16).padding(.top,58)
+             .padding(.horizontal,16).padding(.top,carDisplay ? 6:58)
          }
          .task { await follow() }
     }

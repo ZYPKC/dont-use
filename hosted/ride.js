@@ -16,6 +16,12 @@ let playingView = false
 if (isScan) {
   document.body.classList.add('inCar')
   document.title = 'Ride Menu · ZYPKC'
+  const shortcuts = document.createElement('div')
+  shortcuts.className = 'rideShortcuts'
+  const tip = document.querySelector('.welcomeActions .tip')
+  tip.insertAdjacentHTML('afterbegin', '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 21 3.7 12.6C-1.8 6.8 6.2-.9 12 5.5 17.8-.9 25.8 6.8 20.3 12.6Z"/></svg>')
+  shortcuts.append(tip, $('openMusic'))
+  $('riderActions').before(shortcuts)
   $('riderActions').after($('account'))
   const panel = $('riderDialog'),
     form = $('riderForm')
@@ -163,7 +169,13 @@ function drawScan() {
   $('account').hidden = ended || playingView || (menu && active)
   $('contactBrent').hidden = menu || playingView || !(ended || active)
   $('openMusic').hidden = !active || menu
-  $('openMusic').textContent = playingView ? '‹ Back to ride' : 'Play Music'
+  const music = $('openMusic')
+  const label = playingView ? '‹ Back to ride' : 'Play Music'
+  if (music.dataset.label !== label) {
+    music.dataset.label = label
+    music.textContent = label
+    if (!playingView) music.insertAdjacentHTML('afterbegin', '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 17V5l12-2v12M9 9l12-2"/><ellipse cx="6" cy="17.5" rx="3" ry="2.5"/><ellipse cx="18" cy="15.5" rx="3" ry="2.5"/></svg>')
+  }
   $('controls').hidden = ended || menu || (active && !s.disabled)
   if (ended) {
     for (const modal of document.querySelectorAll('dialog[open]')) modal.close()
@@ -188,7 +200,7 @@ function draw() {
   $('badge').textContent = s.driver
     ? 'DRIVER'
     : s.joined
-      ? 'PASSENGER ' + s.num
+      ? (isScan ? 'Rider #' : 'PASSENGER ') + s.num
       : 'WITH DRIVER BRENT'
   const access = s.driver || (s.joined && !s.disabled),
     t = s.now

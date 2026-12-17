@@ -29,9 +29,6 @@
 #comfort label {display:flex;align-items:center;gap:12px;background:#30283b;border:1px solid transparent;padding:16px;border-radius:14px;cursor:pointer;font-size:16px}
 #comfort label:has(:checked) {border-color:#ffdb74}
 #comfort input {width:18px;height:18px;margin:0;accent-color:#ffdb74}
-#riderActions button {background:#2a2336;color:#faf7ff;text-align:left;display:flex;align-items:center;gap:14px;margin-top:8px}
-#riderActions button span {font-size:22px;color:#ffdf83;line-height:1;width:24px;text-align:center}
-#riderActions button:after {content:'›';margin-left:auto;color:#c4b5d6;font-size:22px;line-height:1}
 #rideResponse {color:#ffdf83;text-align:center}
 #feedbackError {color:#ffb0b5}
 .welcome [hidden], .inCar :is(footer,#showTrips,#schedule,#trips),
@@ -59,8 +56,6 @@ body.inCar .welcomeActions {padding:10px 20px 22px}
 .menuBar {position:fixed;inset:auto 0 0;z-index:4;background:#17111ef7;display:flex;gap:12px;padding:12px 18px calc(12px + env(safe-area-inset-bottom));max-width:560px;margin:auto;border-top:1px solid #443449}
 .menuBar #letsRide {margin:0;flex:1}
 #skipMenu {margin:0;width:auto;background:#92284c;color:white}
-#contactBrent {border:1px solid #f3cc70;background:linear-gradient(120deg,#382948,#22182c);color:#ffe295}
-#contactBrent:before {content:'↓';margin-right:10px;font-size:20px}
 .inCar #error:not(:empty) {position:fixed;inset:10px 12px auto;background:#74234a;color:white;padding:10px;z-index:5;border-radius:12px}
 body {
   margin: 0;
@@ -1044,3 +1039,70 @@ body.policy { background:#17131f; color:#f8f6fb; font:16px/1.6 system-ui,sans-se
 .policy nav { border-bottom:1px solid #484053; padding-bottom:18px; justify-content:space-between }
 .policy nav strong {font-size:21px; color:#ffdf89}
 
+/* QR rider home */
+body.inCar { background:#110f18; color:#fcf9ff }
+.inCar header { padding-block:12px;margin-bottom:0; min-height:58px }
+.inCar .brand { font-size:23px; letter-spacing:-1.4px; font-weight:900 }
+.inCar #badge {
+  display:flex; align-items:center; gap:7px; padding:5px 11px;
+  color:#e3deeb; background:#221f2c; border:1px solid #383341;
+  border-radius:24px; font-size:12px; font-weight:600; letter-spacing:.2px
+}
+.inCar.listening:not(.finished) #badge:before {
+  content:''; width:7px; height:7px; border-radius:50%; background:#62dbaa
+}
+body.inCar:not(.playingView) .portrait { aspect-ratio:1.53 }
+.inCar .portrait:after {
+  background:linear-gradient(transparent 33%,#110f1826 48%,#110f18ab 72%,#110f18 99%)
+}
+body.inCar .intro {padding:0 5% 8px}
+.inCar .intro small {display:block;font-size:10px;letter-spacing:2px;font-weight:750;margin:0 0 5px}
+body.inCar .intro h1 {font-size:clamp(26px,8vw,41px);letter-spacing:-.045em;font-weight:800;line-height:1.06}
+body.inCar:not(.choosing) .welcomeActions {padding:12px 18px calc(12px + env(safe-area-inset-bottom))}
+.inCar .welcomeActions svg {
+  width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;
+  stroke-linecap:round;stroke-linejoin:round
+}
+.inCar #contactBrent, .inCar .rideShortcuts :is(button,a), .inCar #riderActions button {
+  display:flex; align-items:center; margin:0; line-height:1.25; min-width:0;
+  font-size:15px; font-weight:650; letter-spacing:-.015em;
+  transition:filter .15s, transform .15s; border:0
+}
+.inCar #contactBrent {
+  padding:11px 14px 11px 11px;gap:12px; text-align:left; color:#fff;
+  border:1px solid #413844; border-radius:18px; background:linear-gradient(115deg,#312735,#211e2b)
+}
+#contactBrent svg {margin-left:auto;color:#ffda80;width:20px}
+#contactBrent .contactIcon {margin:0; width:40px;height:40px;padding:9px;background:#493a36;border-radius:12px}
+.rideShortcuts {display:flex;gap:12px}
+.inCar .rideShortcuts :is(button,a) {
+  flex:1; padding:12px 6px; justify-content:center;gap:8px;margin-top:14px;
+  border-radius:16px; min-height:62px; background:linear-gradient(112deg,#ffe69e,#f7c55d);color:#211727
+}
+.inCar .rideShortcuts .tip {background:#392332;color:#ffdade;border:1px solid #603345}
+.inCar .rideShortcuts .tip svg {fill:#ff98ae;stroke:#ff98ae;width:19px}
+.inCar #riderActions {
+  margin:18px 0 0;background:#201d2b;border-radius:18px;padding-inline:16px;border:1px solid #322e3d
+}
+.inCar #riderActions button {
+  padding:0;gap:14px;background:transparent;color:#faf8ff;min-height:60px;text-align:left;border-radius:0
+}
+.inCar #riderActions button+button {border-top:1px solid #373342}
+.inCar #riderActions button:after {
+  content:'';height:7px;width:7px;transform:rotate(45deg);border:solid #a49db2;
+  border-width:1.7px 1.7px 0 0;margin:0 5px 0 auto
+}
+#reviewBtn svg {color:#ffcf68}
+#climateBtn svg {color:#8ed5ff}
+#suggestBtn svg {color:#c7a8ff}
+.inCar.listening:not(.choosing) #account {
+  color:#e5dced;font-size:14px;font-weight:600;background:transparent;margin:10px 0 0;
+  padding:14px 5px;text-underline-offset:4px
+}
+.inCar #account:after {content:' →';color:#ffda80}
+.inCar .welcomeActions :is(button,a):active {transform:scale(.985);filter:brightness(1.2)}
+.inCar .welcomeActions :focus-visible {outline:2px solid #ffdb86;outline-offset:3px}
+@media(max-width:370px) {
+  .inCar .rideShortcuts :is(button,a) {font-size:14px;gap:5px;flex-direction:column}
+  .inCar #contactBrent {font-size:14px;gap:8px}
+}

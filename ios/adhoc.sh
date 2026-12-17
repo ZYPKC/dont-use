@@ -47,8 +47,11 @@ if [[ "$(read_profile Entitlements:com.apple.developer.carplay-maps 2>/dev/null 
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0 dict" \
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneClassName string CPTemplateApplicationScene" \
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName string ZYPKC.CarDisplayDelegate" Info.plist
+else
+  echo "::error::The selected Apple Ad Hoc profile does not include CarPlay Navigation."
+  exit 1
 fi
-xcodebuild -project ZYPKC.xcodeproj -scheme ZYPKC -configuration Release -destination 'generic/platform=iOS' -archivePath build/ZYPKC.xcarchive CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$identity" PROVISIONING_PROFILE_SPECIFIER="$uuid" CODE_SIGN_ENTITLEMENTS="$entitlements" archive
+xcodebuild -project ZYPKC.xcodeproj -scheme ZYPKC -configuration Release -destination 'generic/platform=iOS' -archivePath build/ZYPKC.xcarchive DRIVER_IDENTITY="$identity" DRIVER_PROFILE="$uuid" DRIVER_ENTITLEMENTS="$entitlements" archive
 cat > "$work/export.plist" <<EOF
 <plist version="1.0"><dict>
 <key>method</key><string>release-testing</string>
@@ -63,8 +66,10 @@ unzip -q build/AdHoc/*.ipa -d "$work"
 codesign --verify --deep --strict "$work"/Payload/*.app
 codesign -d --entitlements :- "$work"/Payload/*.app > "$work/signed.plist"
 [[ "$(plutil -extract aps-environment raw "$work/signed.plist")" == production ]]
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.carplay-maps' "$work/signed.plist")" == true ]]
+echo "Verified signed CarPlay navigation entitlement"
 cmp "$profile" "$work"/Payload/*.app/embedded.mobileprovision
 for plist in "$work"/Payload/*.app/Info.plist; do
   [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "4.0" ]]
-  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "10" ]]
+  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "11" ]]
 done
