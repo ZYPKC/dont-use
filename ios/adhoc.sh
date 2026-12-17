@@ -66,5 +66,5 @@ codesign -d --entitlements :- "$work"/Payload/*.app > "$work/signed.plist"
 cmp "$profile" "$work"/Payload/*.app/embedded.mobileprovision
 for plist in "$work"/Payload/*.app/Info.plist; do
   [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "4.0" ]]
-  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "7" ]]
+  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "8" ]]
 done
