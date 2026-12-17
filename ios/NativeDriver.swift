@@ -35,7 +35,7 @@ struct RefundPanel: View {
     @State private var requested = 0
     @State private var base = 0
     private func money(_ cents:Int) -> String {
-        String(format:"$%.2f",Double(cents)/100)
+        rideMoney(cents)
     }
     private var cents: Int {
         if let pending { return pending }
@@ -733,13 +733,15 @@ private struct RiderAccounts:View {
             if !warning.isEmpty {Text(warning).foregroundStyle(.orange)}
             if !working && warning.isEmpty && matches.isEmpty {Text("No matching rider accounts.")}
             ForEach(matches){account in
-                VStack(alignment:.leading,spacing:6){
-                    Text(account.name).font(.headline)
-                    Text(account.email)
-                    Text(account.phone)
-                    Text("Account "+String(account.id.prefix(8))).font(.caption).foregroundStyle(.secondary)
-                    Button("Delete Account",role:.destructive){selected=account}
-                        .buttonStyle(.borderless).disabled(working).frame(minHeight:44)
+                Section {
+                    VStack(alignment:.leading){
+                        Text(account.name).font(.headline)
+                        Text(account.phone.usPhone+" · "+account.email).font(.caption)
+                        Text("Account "+String(account.id.prefix(8))).font(.caption).foregroundStyle(.secondary)
+                    }
+                    NavigationLink("Add Card & Saved Cards"){RiderCards(account:account.id,name:account.name)}
+                    NavigationLink("Payments & refunds"){CustomerLedger(contact:DriverContact(id:account.id,name:account.name,phone:account.phone,email:account.email))}
+                    Button("Delete Account",role:.destructive){selected=account}.disabled(working)
                 }
             }
         }.driverSurface().navigationTitle("Rider Accounts").navigationBarTitleDisplayMode(.inline)
@@ -802,7 +804,7 @@ struct PeopleView: View {
                                 .frame(width:40,height:40).background(Color.brandGold.opacity(0.12),in:Circle())
                             VStack(alignment:.leading,spacing:3){
                                 Text(c.name).font(.headline)
-                                Text(c.phone).font(.subheadline).foregroundStyle(.secondary)
+                                Text(c.phone.usPhone).font(.subheadline).foregroundStyle(.secondary)
                             }
                         }.padding(.vertical,4)
                     }
@@ -828,18 +830,21 @@ struct CustomerProfile:View {
         let rides=store.trips.filter{String($0.phone.suffix(10))==c.number}
         List {
             Section {
-                if let url=URL(string:"tel:"+c.number){Link(c.phone,destination:url)}
+                if let url=URL(string:"tel:"+c.number){Link(c.phone.usPhone,destination:url)}
                 if !c.email.isEmpty {Text(c.email)}
                 if !c.address.isEmpty {Text(c.address)}
                 if !c.notes.isEmpty {Text(c.notes).foregroundStyle(.secondary)}
             }
             Section {
                 NavigationLink("Schedule a ride",destination:RouteBuilder(contact:c))
+                if !c.revision.isEmpty {
+                    NavigationLink("Add Card to Contact"){RiderCards(account:"contact:"+c.id,name:c.name)}
+                }
                 NavigationLink("Payments & refunds",destination:CustomerLedger(contact:c))
                 if !rides.isEmpty {
                     NavigationLink("Ride history") {
                         List(rides.reversed().map{$0}){r in
-                            NavigationLink(r.date.formatted()+" · "+r.status,destination:TripScreen(id:r.id))
+                            NavigationLink(r.date.rideStamp+" · "+r.status,destination:TripScreen(id:r.id))
                         }.driverSurface().navigationTitle("Ride history")
                     }
                 }
@@ -896,18 +901,22 @@ struct ReceivedPayment:View {
     @State private var confirm=false
     var body:some View {
         Section("Payment") {
+            RideCardOptions(trip:trip)
             if trip.paymentURL != nil {
-                Button("Check and close open checkout"){Task{await store.call("closePayment",["trip":trip.id])}}
+                Button("Check payment"){Task{await store.call("checkPayment",["trip":trip.id])}}
+                Button("Close unpaid checkout"){Task{await store.call("closePayment",["trip":trip.id])}}
             } else {
-                Button("Mark as Paid · "+trip.amount){choosing=true}
-                    .buttonStyle(.borderedProminent).foregroundStyle(Color.plum)
-                    .confirmationDialog("How did they pay?",isPresented:$choosing,titleVisibility:.visible){
-                        if trip.status=="arrived" && trip.stops.isEmpty { Button("Cash"){select("Cash")} }
-                        ForEach(["Card","Tap to Pay","Apple Pay","Venmo","Cash App","Other"],id:\.self){method in
-                            Button(method){select(method)}
+                if trip.status=="arrived" && (trip.cash==true || trip.stops.isEmpty) {
+                    Button("Cash received · "+trip.amount){select("Cash")}
+                }
+                if trip.direct==true {
+                    Button("Mark as Paid elsewhere"){choosing=true}
+                        .confirmationDialog("How did they pay?",isPresented:$choosing,titleVisibility:.visible){
+                            ForEach(["Card","Tap to Pay","Apple Pay","Venmo","Cash App","Other"],id:\.self){method in
+                                Button(method){select(method)}
+                            }
                         }
-                    }
-                Text("Records money already received. No charge is made.").font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }
         .alert("Received "+trip.amount+" by "+way+"?",isPresented:$confirm){
@@ -929,7 +938,7 @@ struct TripScreen: View {
     @EnvironmentObject var store:DispatchStore
     @State var text=""
     @State var confirm=false
-    @State var recordCash=false
+    @State var starting=false
     @State var price=""
     @State private var editingRidePrice=false
     @State private var editedPrice=""
@@ -952,7 +961,7 @@ struct TripScreen: View {
                 }
             }.presentationDetents([.medium,.large])
         }
-        .onChange(of:active?.paid){_,paid in if paid==true {detailsOpen=false}}
+        .onChange(of:active?.status){_,status in if status=="riding" {detailsOpen=false}}
         .onChange(of:active?.status){previous,status in
             if previous != nil && status == nil {
                 detailsOpen=false
@@ -982,8 +991,8 @@ struct TripScreen: View {
                         }
                     }
                     DisclosureGroup(t.payment) {
-                        Text(t.date.formatted())
-                        if !t.phone.isEmpty,let url=URL(string:"tel:"+t.phone){Link(t.phone,destination:url)}
+                        Text(t.date.rideStamp)
+                        if !t.phone.isEmpty,let url=URL(string:"tel:"+t.phone){Link(t.phone.usPhone,destination:url)}
                         Text(t.from)
                         ForEach(t.stops.indices,id:\.self){i in Text(t.stops[i])}
                         Text(t.to)
@@ -996,7 +1005,7 @@ struct TripScreen: View {
                         }.driverSurface().navigationTitle("Payments")
                     }
                 }
-                if t.direct == true && !t.paid && ["approved","on the way","arrived"].contains(t.status) {
+                if (t.direct == true || t.cash == true) && !t.paid && ["approved","on the way","arrived"].contains(t.status) {
                     ReceivedPayment(trip:t)
                 }
                 Section("Ride controls"){
@@ -1007,11 +1016,14 @@ struct TripScreen: View {
                     }
                     if t.status=="charging" {Button("Check payment"){change("approved")}}
                     if t.status=="payment required" {Text("Payment failed. Ask for a new booking before departure.")}
-                    if t.status=="arrived" && t.cash == true && t.direct != true && !t.paid {
-                        Button("Record "+t.amount+" in cash"){recordCash=true}
-                            .confirmationDialog("Cash received?",isPresented:$recordCash){
-                                Button("Confirm cash received"){Task{await store.call("cash",["trip":id])}}
+                    if ["approved","on the way","arrived"].contains(t.status) {
+                        Button(t.date > Date() ? "Start Ride Early":"Start Ride"){starting=true}
+                            .disabled(!t.paid || store.busy)
+                            .alert("Is the rider in the car?",isPresented:$starting){
+                                Button("Start Ride"){Task{await store.call("status",["trip":id,"early":true,"status":"riding"])}}
+                                Button("Cancel",role:.cancel){}
                             }
+                        if !t.paid {Text("Collect payment to start.").font(.footnote)}
                     }
                 }.confirmationDialog(t.approval+"?",isPresented:$confirm,titleVisibility:.visible){
                     Button(t.approval){change("approved")}
@@ -1053,7 +1065,7 @@ private struct RiderFeedback:Identifiable,Decodable {
     let created:Double
     let kind,name,email,phone,comments:String
     var heading:String {kind=="review" ? "Review · \(stars)/5" : "Suggestion"}
-    var date:String {Date(timeIntervalSince1970:created/1000).formatted()}
+    var date:String {Date(timeIntervalSince1970:created/1000).rideStamp}
     var lines:String {
         [heading,date,name.isEmpty ? "Anonymous" : name,phone,email,comments].filter{!$0.isEmpty}.joined(separator:"\n")
     }
@@ -1109,7 +1121,7 @@ private struct FeedbackInbox:View {
                             Text(item.heading).bold()
                             Text(item.date).font(.caption).foregroundStyle(.secondary)
                             Text(item.name.isEmpty ? "Anonymous":item.name).foregroundStyle(.white)
-                            if !item.phone.isEmpty {Text(item.phone)}
+                            if !item.phone.isEmpty {Text(item.phone.usPhone)}
                             if !item.email.isEmpty {Text(item.email)}
                             if !item.comments.isEmpty {Text(item.comments).foregroundStyle(.white)}
                         }
@@ -1299,7 +1311,7 @@ struct RouteBuilder: View {
             Section("Rider"){
                 if !store.contacts.isEmpty {
                     Menu("Select a saved customer"){
-                        ForEach(store.contacts){c in Button(c.name+" · "+c.phone){customer=c;if !walkUp {pickup=c.address}}}
+                        ForEach(store.contacts){c in Button(c.name+" · "+c.phone.usPhone){customer=c;if !walkUp {pickup=c.address}}}
                     }
                 }
                 TextField(walkUp ? "Rider name (optional)" : "Customer name",text:$customer.name).textContentType(.name)
@@ -1357,7 +1369,7 @@ struct RouteBuilder: View {
         .navigationBarTitleDisplayMode(.inline)
         .task{if walkUp && pickup.isEmpty && !created {await locate()};await store.call("contacts")}
         .onChange(of:inputs){_,_ in quote=nil;warning="";requestID=UUID().uuidString.lowercased()}
-        .alert("Ride scheduled",isPresented:$saved){Button("Done"){dismiss()}} message:{Text(customer.name+" · "+time.formatted())}
+        .alert("Ride scheduled",isPresented:$saved){Button("Done"){dismiss()}} message:{Text(customer.name+" · "+time.rideStamp)}
     }
     func locate() async {
         guard !locating else {return}
@@ -1416,11 +1428,12 @@ struct CustomerLedger: View {
     @State private var next:Int?
     @State private var loading=false
     @State private var problem=""
-    private func money(_ cents:Int)->String { String(format:"$%.2f",Double(cents)/100) }
-    private func date(_ ms:Double)->String { Date(timeIntervalSince1970:ms/1000).formatted() }
+    private func money(_ cents:Int)->String { rideMoney(cents) }
+    private func date(_ ms:Double)->String { Date(timeIntervalSince1970:ms/1000).rideStamp }
     var body:some View {
         List {
             if !problem.isEmpty {Text(problem).foregroundStyle(.orange)}
+            NavigationLink("Stripe payments"){StripeHistory(contact:contact)}
             if entries.isEmpty && !loading && problem.isEmpty {Text("No ride transactions yet.")}
             ForEach(entries) { t in
                 Section(date(t.time)+" · "+t.status) {

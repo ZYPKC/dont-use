@@ -95,7 +95,7 @@ struct NavigationRide:View {
             HStack(spacing:3){
                 action("Go Enroute","location.fill","approved","on the way",trip.paid || trip.cash==true || trip.direct==true)
                 action("Arrived","mappin.circle.fill","on the way","arrived")
-                action("Start Ride","car.fill","arrived","riding",trip.paid)
+                action(trip.date>Date() ? "Start Early":"Start Ride","car.fill","arrived","riding",trip.paid)
                 if riding {action("End Ride","flag.checkered","riding","completed")}
             }.padding(5).background(Color.plum.opacity(0.96),in:RoundedRectangle(cornerRadius:21))
                 .shadow(color:.black.opacity(0.25),radius:9,y:3)

@@ -6,6 +6,9 @@ test('Drive music isolation, queue controls, blocks and scheduled rides', async 
   const db = new DatabaseSync(':memory:')
   db.exec(fs.readFileSync('hosted/drizzle/0001.sql', 'utf8'))
   const DB = {
+    batch(stmts) {
+      return stmts.map((q) => q.run())
+    },
     prepare(sql) {
       const stmt = db.prepare(sql)
       let args = []
@@ -212,5 +215,27 @@ test('Drive music isolation, queue controls, blocks and scheduled rides', async 
     false,
   )
   assert.equal(update.profile.smsConsent.optedIn, false)
+  await call('riderAccounts', {}, false, 400)
+  const [account] = (await call('riderAccounts')).accounts
+  const removal = { account: account.id, revision: account.revision }
+  await call('deleteAccount', removal, false, 400)
+  await call('deleteAccount', removal, true, 400)
+  await call('end')
+  db.prepare('INSERT INTO trips VALUES(?,?,?,?)').run(
+    'sample',
+    owner,
+    Date.now(),
+    JSON.stringify({ status: 'approved' }),
+  )
+  await call('deleteAccount', removal, true, 400)
+  db.prepare('UPDATE trips SET body=?').run(
+    JSON.stringify({ status: 'completed' }),
+  )
+  await call('deleteAccount', { ...removal, revision: 'stale' }, true, 400)
+  assert.equal((await call('deleteAccount', removal)).ok, true)
+  assert.equal((await call('riderAccounts')).accounts.length, 0)
+  assert.notEqual(db.prepare('SELECT owner FROM trips').get().owner, owner)
+  await call('profile', {}, false, 410)
+  await call('saveProfile', profileFields, false, 410)
   db.close()
 })

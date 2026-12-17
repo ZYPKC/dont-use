@@ -30,6 +30,7 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
     }
     db.exec(fs.readFileSync('hosted/drizzle/0002.sql', 'utf8'))
     db.exec(fs.readFileSync('hosted/drizzle/0003.sql', 'utf8'))
+    db.exec(fs.readFileSync('hosted/drizzle/0007.sql', 'utf8'))
     DB.batch = (stmts) => stmts.map((x) => x.run())
     let cardOwner
     let ride,

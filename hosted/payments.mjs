@@ -1,3 +1,12 @@
+async function stripeAccount(env) {
+  const r = await fetch('https://api.stripe.com/v1/account', {
+    headers: { Authorization: 'Bearer ' + env.STRIPE_SECRET },
+    redirect: 'manual',
+  })
+  const data = await r.json()
+  guard(r.ok && data.object === 'account', 'Cannot verify Stripe account.')
+  return data
+}
 async function stripe(env, path, params, idem) {
   guard(env.STRIPE_SECRET, 'Online payments unavailable')
   const headers = {
@@ -37,9 +46,20 @@ async function stripe(env, path, params, idem) {
   ) {
     guard(
       params
-        ? result.payment_intent === params.payment_intent
+        ? params.charge
+          ? result.charge === params.charge
+          : result.payment_intent === params.payment_intent
         : path === 'refunds/' + result.id,
       'Refund mismatch.',
+    )
+  } else if (
+    !params &&
+    path.startsWith('charges?') &&
+    result.object === 'list'
+  ) {
+    guard(
+      result.data.every((c) => c.livemode === true && c.object === 'charge'),
+      'Payment mode mismatch',
     )
   } else guard(result.livemode === true, 'Payment mode mismatch')
   return result
@@ -309,22 +329,31 @@ async function refundRide(env, t, free, write) {
   const remaining = (free ? t.captured : t.tip) - prior
   if (remaining > 0) await refundCard(env, t, remaining, prior, write)
 }
-async function createPickupPayment(env, t, owner) {
-  const customer = await customerFor(env, 'direct:' + (t.contactId || owner), t)
+async function createPickupPayment(env, t, owner, saved) {
+  const customer =
+    saved?.customer ||
+    (await customerFor(env, 'direct:' + (t.contactId || owner), t))
   const payment = await stripe(
     env,
     'payment_intents',
     {
       currency: 'usd',
-      amount: t.fare,
+      amount: t.fare + t.tip,
       customer,
       'payment_method_types[0]': 'card',
       'metadata[ride]': t.id,
       description: 'ZYPKC ride with Brent',
     },
-    t.id + '-fare-' + (t.attempt || 0),
+    t.id +
+      '-fare-' +
+      (t.attempt || 0) +
+      '-' +
+      (t.fare + t.tip) +
+      '-' +
+      (saved?.id || 'new'),
   )
   guard(payment.id && payment.client_secret, 'Payment link unavailable.')
+  if (t.cash && t.billing) t.pickupBackup = t.billing
   t.billing = { intent: payment.id, customer }
   t.paymentURL =
     'https://zypkc.com/pay#' + encodeURIComponent(payment.client_secret)
@@ -334,7 +363,9 @@ async function reconcilePickup(env, t, cancel = false) {
     const path = 'payment_intents/' + encodeURIComponent(t.billing.intent)
     let payment = await stripe(env, path + '?expand[]=latest_charge')
     guard(
-      payment.amount === t.fare &&
+      payment.id === t.billing.intent &&
+        (!t.billing.customer || payment.customer === t.billing.customer) &&
+        payment.amount === t.fare + t.tip &&
         payment.currency === 'usd' &&
         payment.metadata.ride === t.id,
       'Payment mismatch.',
@@ -347,11 +378,14 @@ async function reconcilePickup(env, t, cancel = false) {
         t.id + '-stop-' + (t.attempt || 0),
       )
     if (payment.status === 'succeeded') {
-      guard(payment.amount_received === t.fare, 'Payment incomplete.')
+      guard(payment.amount_received === t.fare + t.tip, 'Payment incomplete.')
       recordCapture(t, payment)
+      t.cash = false
+      delete t.pickupBackup
       delete t.paymentURL
     } else if (payment.status === 'canceled') {
-      delete t.billing
+      t.billing = t.pickupBackup
+      delete t.pickupBackup
       delete t.paymentURL
       t.attempt = (t.attempt || 0) + 1
     } else guard(!cancel, 'Payment pending.')
@@ -393,13 +427,73 @@ async function reconcilePickup(env, t, cancel = false) {
       'Refresh the payment before continuing.',
     )
 }
-async function cardAccount(env, owner, b) {
+async function rideWallets(db, t, owner) {
+  const phone = t.phone.replace(/\D/g, '').slice(-10)
+  if (!/^\d{10}$/.test(phone)) return []
+  const profiles = t.direct
+    ? (
+        await db
+          .prepare(
+            "SELECT id,body FROM profiles WHERE length(id)=64 AND id NOT GLOB '*[^0-9a-f]*' AND CASE WHEN json_valid(body) THEN substr(json_extract(body,'$.phone'),-10)=? ELSE 0 END",
+          )
+          .bind(phone)
+          .all()
+      ).results
+    : [
+        await db
+          .prepare('SELECT id,body FROM profiles WHERE id=?')
+          .bind(owner)
+          .first(),
+      ].filter(Boolean)
+  if (t.direct && t.contactId) {
+    const contact = await db
+      .prepare('SELECT body FROM driver_contacts WHERE id=? AND phone=?')
+      .bind(t.contactId, phone)
+      .first()
+    if (contact)
+      profiles.push({ id: 'contact:' + t.contactId, body: contact.body })
+  }
+  return profiles.flatMap((row) => {
+    const u = JSON.parse(row.body)
+    return u.blocked
+      ? []
+      : [{ id: row.id, name: u.name, email: u.email || '', phone: u.phone }]
+  })
+}
+async function driverWallet(env, b) {
+  const owner = b.account
+  guard(
+    typeof owner === 'string' &&
+      /^(?:[0-9a-f]{64}|contact:[a-f0-9-]{36})$/.test(owner),
+    'Select a saved rider.',
+  )
+  const action = {
+    driverCards: 'cards',
+    driverAddCard: 'addCard',
+    driverSaveCard: 'saveCard',
+    driverRemoveCard: 'removeCard',
+  }[b.op]
+  guard(action)
+  return cardAccount(
+    env,
+    owner,
+    { op: action, card: b.card, setup: b.setup },
+    true,
+  )
+}
+async function cardAccount(env, owner, b, byDriver = false) {
+  const contact = typeof owner === 'string' && owner.startsWith('contact:')
+  guard(!contact || byDriver)
   const db = env.DB
   const user = JSON.parse(
     (
       await db
-        .prepare('SELECT body FROM profiles WHERE id=?')
-        .bind(owner)
+        .prepare(
+          contact
+            ? 'SELECT body FROM driver_contacts WHERE id=?'
+            : 'SELECT body FROM profiles WHERE id=?',
+        )
+        .bind(contact ? owner.slice(8) : owner)
         .first()
     )?.body || 'null',
   )
@@ -426,9 +520,14 @@ async function cardAccount(env, owner, b) {
   }
   if (b.op === 'addCard') {
     guard(
-      cards.length < 10 && b.consent === true,
+      cards.length < 10 && (byDriver || b.consent === true),
       'Confirm card storage. Limit 10 cards.',
     )
+    if (byDriver)
+      guard(
+        env.STRIPE_PUBLIC?.startsWith('pk_live_'),
+        'Live card setup unavailable.',
+      )
     const nonce = uid()
     const customer = await customerFor(env, owner, user)
     const setup = await stripe(
@@ -440,10 +539,15 @@ async function cardAccount(env, owner, b) {
         customer,
         'metadata[account]': owner,
         'metadata[nonce]': nonce,
+        'metadata[source]': byDriver ? 'driver' : 'rider',
       },
       nonce + '-add',
     )
-    return answer({ secret: setup.client_secret, setup: setup.id })
+    return answer({
+      secret: setup.client_secret,
+      setup: setup.id,
+      pk: byDriver ? env.STRIPE_PUBLIC : undefined,
+    })
   }
   if (b.op === 'saveCard') {
     guard(/^seti_[A-Za-z0-9]+$/.test(b.setup))
@@ -456,6 +560,10 @@ async function cardAccount(env, owner, b) {
       setup.status === 'succeeded' &&
         setup.usage === 'off_session' &&
         setup.metadata?.account === owner &&
+        (!byDriver ||
+          (setup.metadata.source === 'driver' &&
+            setup.customer &&
+            setup.id === b.setup)) &&
         method?.type === 'card' &&
         method.card?.last4,
       'Verify your card first.',
@@ -488,6 +596,7 @@ async function cardAccount(env, owner, b) {
       last4: c.last4,
       exp: c.exp_month + '/' + c.exp_year,
       consent: setup.created,
+      source: byDriver ? 'driver' : 'rider',
     })
   } else {
     guard(selected)
@@ -497,12 +606,25 @@ async function cardAccount(env, owner, b) {
   }
   const saved = prior
     ? await db
-        .prepare('UPDATE profiles SET body=? WHERE id=? AND body=?')
-        .bind(JSON.stringify(cards), key, prior)
+        .prepare(
+          'UPDATE profiles SET body=? WHERE id=? AND body=? AND EXISTS (SELECT 1 FROM ' +
+            (contact ? 'driver_contacts' : 'profiles') +
+            ' WHERE id=?)',
+        )
+        .bind(
+          JSON.stringify(cards),
+          key,
+          prior,
+          contact ? owner.slice(8) : owner,
+        )
         .run()
     : await db
-        .prepare('INSERT OR IGNORE INTO profiles VALUES (?,?)')
-        .bind(key, JSON.stringify(cards))
+        .prepare(
+          'INSERT OR IGNORE INTO profiles SELECT ?,? WHERE EXISTS (SELECT 1 FROM ' +
+            (contact ? 'driver_contacts' : 'profiles') +
+            ' WHERE id=?)',
+        )
+        .bind(key, JSON.stringify(cards), contact ? owner.slice(8) : owner)
         .run()
   guard(saved.meta.changes, 'Card list changed. Refresh and try again.')
   return view()
@@ -539,4 +661,153 @@ async function refreshRefunds(env, t, original) {
       .run()
     guard(result.meta.changes, 'Ride changed. Refresh payments.')
   }
+}
+function chargeSummary(c) {
+  const card =
+    c.payment_method_details?.card || c.payment_method_details?.card_present
+  return {
+    id: c.id,
+    created: c.created * 1000,
+    amount: c.amount_captured,
+    refunded: c.amount_refunded,
+    payer: [
+      c.billing_details?.name,
+      c.billing_details?.email || c.receipt_email,
+      c.description,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+      .slice(0, 240),
+    method: card ? [card.brand, '••••', card.last4].join(' ') : 'Card',
+    intent: c.payment_intent || '',
+    disputed: !!c.disputed,
+  }
+}
+function eligibleCharge(c) {
+  return (
+    c.object === 'charge' &&
+    c.status === 'succeeded' &&
+    c.paid &&
+    c.captured &&
+    c.amount_captured > 0 &&
+    c.currency === 'usd' &&
+    !c.metadata?.ride &&
+    ['card', 'card_present'].includes(c.payment_method_details?.type)
+  )
+}
+async function outsideStripe(env, b) {
+  const db = env.DB,
+    valid = (id) => typeof id === 'string' && /^ch_[a-zA-Z0-9]{1,100}$/.test(id)
+  const phone = String(b.phone || '')
+  guard(/^\d{10}$/.test(phone))
+  const contact = await contactFor(db, phone)
+  const customer = contact || 'tel:' + phone
+  if (b.op === 'stripeBrowse') {
+    guard(!b.after || valid(b.after))
+    const page = await stripe(
+      env,
+      'charges?limit=50' + (b.after ? '&starting_after=' + b.after : ''),
+    )
+    const candidates = page.data.filter(eligibleCharge)
+    const existing = await db
+      .prepare(
+        `SELECT charge AS id FROM linked_charges WHERE charge IN (SELECT value FROM json_each(?))
+      UNION SELECT json_extract(body,'$.billing.intent') AS id FROM trips WHERE json_extract(body,'$.billing.intent') IN (SELECT value FROM json_each(?))`,
+      )
+      .bind(
+        JSON.stringify(candidates.map((c) => c.id)),
+        JSON.stringify(candidates.map((c) => c.payment_intent).filter(Boolean)),
+      )
+      .all()
+    const taken = new Set(existing.results.map((x) => x.id))
+    return answer({
+      items: candidates
+        .filter((c) => !taken.has(c.id) && !taken.has(c.payment_intent))
+        .map(chargeSummary),
+      next: page.has_more ? page.data.at(-1)?.id : null,
+    })
+  }
+  if (b.op === 'stripeLinked') {
+    const rows = await db
+      .prepare(
+        'SELECT body FROM linked_charges WHERE customer IN (?,?) ORDER BY created DESC',
+      )
+      .bind(customer, 'tel:' + phone)
+      .all()
+    return answer({ items: rows.results.map((r) => JSON.parse(r.body)) })
+  }
+  guard(valid(b.charge))
+  if (b.op === 'stripeLink') {
+    const c = await stripe(env, 'charges/' + b.charge)
+    guard(
+      c.id === b.charge && eligibleCharge(c) && c.amount_captured === b.amount,
+      'Charge changed. Refresh Stripe.',
+    )
+    const item = chargeSummary(c)
+    const saved = await db
+      .prepare(
+        `INSERT OR IGNORE INTO linked_charges SELECT ?,?,?,? WHERE NOT EXISTS
+      (SELECT 1 FROM trips WHERE json_extract(body,'$.billing.intent')=?)`,
+      )
+      .bind(
+        item.id,
+        customer,
+        item.created,
+        JSON.stringify(item),
+        item.intent || null,
+      )
+      .run()
+    guard(saved.meta.changes, 'Already linked to a customer or ride.')
+    return answer(item)
+  }
+  const linked = await db
+    .prepare(
+      'SELECT customer FROM linked_charges WHERE charge=? AND customer IN (?,?)',
+    )
+    .bind(b.charge, customer, 'tel:' + phone)
+    .first()
+  guard(linked, 'Check the selected customer.')
+  const read = async () => {
+    const c = await stripe(env, 'charges/' + b.charge + '?expand[]=refunds')
+    guard(c.id === b.charge && eligibleCharge(c), 'Check the charge in Stripe.')
+    const item = chargeSummary(c)
+    item.refunds = (c.refunds?.data || []).map((r) => ({
+      id: r.id,
+      amount: r.amount,
+      status: r.status,
+    }))
+    await db
+      .prepare('UPDATE linked_charges SET body=? WHERE charge=?')
+      .bind(JSON.stringify(item), item.id)
+      .run()
+    return item
+  }
+  const current = await read()
+  if (b.op === 'stripeReturn') {
+    guard(
+      !current.disputed &&
+        current.refunded === b.base &&
+        Number.isSafeInteger(b.cents) &&
+        b.cents > 0 &&
+        b.cents <= current.amount - current.refunded &&
+        !current.refunds.some((r) =>
+          ['pending', 'requires_action'].includes(r.status),
+        ),
+      'Refund balance changed or unavailable. Refresh the charge.',
+    )
+    const result = await stripe(
+      env,
+      'refunds',
+      { charge: current.id, amount: b.cents },
+      'linked-' + current.id + '-' + b.base + '-' + current.refunds.length,
+    )
+    guard(
+      result.charge === current.id &&
+        result.amount === b.cents &&
+        !['failed', 'canceled'].includes(result.status),
+      'Check the refund in Stripe.',
+    )
+    return answer(await read())
+  }
+  return answer(current)
 }

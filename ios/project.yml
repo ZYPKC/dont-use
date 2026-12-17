@@ -2,11 +2,18 @@ name: ZYPKC
 options:
   deploymentTarget:
     iOS: "17.0"
+packages:
+  Stripe:
+    url: https://github.com/stripe/stripe-ios
+    exactVersion: "27.1.0"
 targets:
   ZYPKC:
     type: application
     platform: iOS
-    sources: [NativeDriver.swift, Dispatch.swift, Departure.swift, RideMaps.swift, CarDisplay.swift, Speed.swift, brent.png, Assets.xcassets]
+    dependencies:
+      - package: Stripe
+        product: StripePaymentSheet
+    sources: [DriverCards.swift, NativeDriver.swift, Dispatch.swift, Departure.swift, RideMaps.swift, CarDisplay.swift, Speed.swift, brent.png, Assets.xcassets]
     info:
       path: Info.plist
       properties:

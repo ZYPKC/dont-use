@@ -42,6 +42,10 @@ async function contacts(db, b) {
       saved.meta.changes,
       'Phone number already saved or contact changed. Refresh Customers and edit the existing contact.',
     )
+    await db
+      .prepare('UPDATE linked_charges SET customer=? WHERE customer IN (?,?)')
+      .bind(item.id, 'tel:' + item.phone, 'tel:' + (oldPhone || item.phone))
+      .run()
     // Preserve history when the driver edits the customer's phone number.
     await db
       .prepare(

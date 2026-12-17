@@ -1,6 +1,7 @@
 const sheet = $('book'),
   tripList = $('trips')
-const usd = (c) => '$' + (c / 100).toFixed(2)
+const usd = (c) =>
+  (c / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
 const when = (m) =>
   new Date(m).toLocaleString('en-US', {
     timeZone: 'America/Chicago',
@@ -32,6 +33,10 @@ async function rideCall(op, data = {}) {
     body: JSON.stringify({ ...data, op }),
   })
   const j = await res.json()
+  if (res.status === 410 && j.removed && localStorage.riderId === id) {
+    delete localStorage.riderId
+    location.replace(isScan ? '/scan' : '/')
+  }
   if (!res.ok) throw Error(j.error)
   if (j.trips) renderTrips(j.trips)
   return j
@@ -50,7 +55,7 @@ function renderTrips(trips) {
         .map(
           (
             t,
-          ) => `<article class="card"><small>${esc(t.status)} · ${t.refunded ? (t.refundStatus === 'pending' ? 'Refund pending' : t.refunded === (t.captured ?? t.fare + t.tip) ? 'Refunded' : 'Partial refund') : t.cashReceived ? 'Cash logged' : t.paid ? 'Paid' : t.cash ? 'Cash due' : t.deferred ? 'Due on pickup day' : 'Unpaid'}</small><h3>${when(t.time)} CT</h3><p>${esc(t.name)} · ${t.count} passenger(s)<br>${[t.from, ...t.stops, t.to].map(esc).join(' → ')}</p><p>${usd(t.fare)} fare + ${usd(t.tip)} tip</p>${admin ? `<a href="tel:${t.phone}">${t.phone}</a>` : ''}
+          ) => `<article class="card"><small>${esc(t.status)} · ${t.refunded ? (t.refundStatus === 'pending' ? 'Refund pending' : t.refunded === (t.captured ?? t.fare + t.tip) ? 'Refunded' : 'Partial refund') : t.cashReceived ? 'Cash logged' : t.paid ? 'Paid' : t.cash ? 'Cash due' : t.deferred ? 'Due on pickup day' : 'Unpaid'}</small><h3>${when(t.time)} CT</h3><p>${esc(t.name)} · ${t.count} passenger(s)<br>${[t.from, ...t.stops, t.to].map(esc).join(' → ')}</p><p>${usd(t.fare)} fare + ${usd(t.tip)} tip</p>${admin ? `<a href="tel:${t.phone}">${esc(t.phone.replace(/^1?(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3'))}</a>` : ''}
  <div class="row">${admin && t.status === 'pending' ? act(t.cash ? 'Approve cash' : t.series ? 'Approve series' : 'Approve and charge', t.id, 'approved') + act('Decline', t.id, 'declined') : ''}
  ${admin && t.direct && !t.paid && ['approved', 'on the way', 'arrived'].includes(t.status) ? (t.paymentURL ? act('Check and close open checkout', t.id, 'closePayment') : act('Mark as Paid · ' + usd(t.fare + t.tip), t.id, 'markPaid')) : ''}
  ${admin && t.phone ? act('Standing fare', t.id, 'rate') : ''}
@@ -219,18 +224,27 @@ const smsBox = $('smsOptIn')
 $('smsChoice').hidden = admin
 function syncSmsOptions() {
   const saved = riderProfile?.smsConsent
-  const phone = form.elements.phone.value.replace(/\D/g,'')
-  const matches = !admin && saved?.optedIn && saved.number === '+1'+phone.slice(-10)
+  const phone = form.elements.phone.value.replace(/\D/g, '')
+  const matches =
+    !admin && saved?.optedIn && saved.number === '+1' + phone.slice(-10)
   $('savedSmsChoice').hidden = !matches
   $('smsChoice').hidden = admin || !!matches
   return !!matches
 }
-function resetSmsChoice() { smsBox.checked = false; $('skipTexts').checked=false }
+function resetSmsChoice() {
+  smsBox.checked = false
+  $('skipTexts').checked = false
+}
 resetSmsChoice()
-form.elements.phone.addEventListener('input',()=>{resetSmsChoice(); syncSmsOptions()})
-sheet.addEventListener('toggle',()=>{if(sheet.open)syncSmsOptions()})
-sheet.addEventListener('close',resetSmsChoice)
-window.addEventListener('pageshow',resetSmsChoice)
+form.elements.phone.addEventListener('input', () => {
+  resetSmsChoice()
+  syncSmsOptions()
+})
+sheet.addEventListener('toggle', () => {
+  if (sheet.open) syncSmsOptions()
+})
+sheet.addEventListener('close', resetSmsChoice)
+window.addEventListener('pageshow', resetSmsChoice)
 const centralInput = (n) =>
   new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'America/Chicago',
@@ -282,7 +296,7 @@ form.oninput = (e) => {
 form.onsubmit = async (e) => {
   e.preventDefault()
   const b = Object.fromEntries(new FormData(form))
-  const savedTexts=syncSmsOptions()
+  const savedTexts = syncSmsOptions()
   b.smsOptIn = !admin && !savedTexts && smsBox.checked
   b.useAccountTexts = savedTexts && !$('skipTexts').checked
   const submit = $('submit')

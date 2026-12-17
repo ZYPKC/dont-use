@@ -44,7 +44,7 @@ struct Pickup: Decodable, Identifiable {
     let stops: [String]
     let messages: [PassengerMessage]
     var date: Date { Date(timeIntervalSince1970: time / 1000) }
-    var amount: String { String(format: "$%.2f", Double(fare + tip)/100) }
+    var amount: String { rideMoney(fare+tip) }
 }
 struct RidePreference: Decodable {
     let num:Int
@@ -66,7 +66,7 @@ struct FareQuote:Decodable {
     let miles:Double
     let total,minutes:Int
     let standing:Bool
-    var amount:String {String(format:"$%.2f",Double(total)/100)}
+    var amount:String {rideMoney(total)}
 }
 struct TripList: Decodable { let trips: [Pickup] }
 enum Vault {
@@ -300,7 +300,7 @@ final class DispatchStore: NSObject, ObservableObject {
             if op=="gps" || op=="due" {return}
             if contactRequest {
                 contacts=try JSONDecoder().decode(ContactList.self,from:data).contacts
-            } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout","closePayment","editPrice","markPaid","refund"].contains(op) {
+            } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout","closePayment","editPrice","markPaid","refund","chargeSaved"].contains(op) {
                 trips=try JSONDecoder().decode(TripList.self,from:data).trips.sorted{$0.time<$1.time}
                 tripsLoaded=true
                 if op=="status" || op=="cancel" {locator.stopUpdatingLocation()}

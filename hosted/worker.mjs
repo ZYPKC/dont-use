@@ -282,6 +282,78 @@ const rideTypes = [
   ],
   ['🙄', 'The Cliché Ride', 'You ask me how long I’ve been driving for Lyft.'],
 ]
+async function manageRiders(db, b) {
+  if (b.op === 'riderAccounts') {
+    const rows = await db
+      .prepare(
+        "SELECT id,body FROM profiles WHERE length(id)=64 AND id NOT GLOB '*[^0-9a-f]*' AND id>? ORDER BY id LIMIT 100",
+      )
+      .bind(b.after || '')
+      .all()
+    return answer({
+      accounts: await Promise.all(
+        rows.results.map(async (row) => {
+          const { name, email, phone } = JSON.parse(row.body)
+          return {
+            id: row.id,
+            name,
+            email,
+            phone,
+            revision: await digest(row.body),
+          }
+        }),
+      ),
+    })
+  }
+  const owner = b.account
+  guard(typeof owner === 'string' && /^[a-f0-9]{64}$/.test(owner))
+  const row = await db
+    .prepare('SELECT body FROM profiles WHERE id=?')
+    .bind(owner)
+    .first()
+  guard(
+    row && b.revision === (await digest(row.body)),
+    'Account changed. Refresh the list first.',
+  )
+  // Every mutation is conditional on this exact deletion winning the race.
+  const marker = 'removed:' + owner,
+    archive = 'archive:' + uid()
+  const won = 'EXISTS (SELECT 1 FROM profiles WHERE id=? AND body=?)'
+  const results = await db.batch([
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO profiles(id,body)
+      SELECT ?,? FROM profiles WHERE id=? AND body=?
+      AND NOT EXISTS (SELECT 1 FROM trips WHERE owner=? AND (
+        (json_extract(body,'$.status') NOT IN ('completed','declined','canceled','expired')
+        AND NOT (json_extract(body,'$.status')='setup' AND coalesce(json_extract(body,'$.consent'),0)<?))
+        OR json_extract(body,'$.refundRequest') IS NOT NULL
+        OR coalesce(json_extract(body,'$.refundStatus'),'')='pending'))
+      AND NOT EXISTS (SELECT 1 FROM service, json_each(service.body,'$.people') AS p
+        WHERE json_extract(p.value,'$.hash')=? AND coalesce(json_extract(p.value,'$.blocked'),0)=0)`,
+      )
+      .bind(
+        marker,
+        archive,
+        owner,
+        row.body,
+        owner,
+        Date.now() - 86400000,
+        owner,
+      ),
+    db
+      .prepare('UPDATE trips SET owner=? WHERE owner=? AND ' + won)
+      .bind(archive, owner, marker, archive),
+    db
+      .prepare('DELETE FROM profiles WHERE id IN (?,?,?) AND ' + won)
+      .bind(owner, 'cards:' + owner, 'billing:' + owner, marker, archive),
+  ])
+  guard(
+    results[0].meta.changes === 1,
+    'Check for an active passenger, open booking, checkout or refund. Resolve it first, then refresh.',
+  )
+  return answer({ ok: true })
+}
 async function serve(req, env) {
   const url = new URL(req.url),
     path = url.pathname
@@ -342,6 +414,28 @@ async function serve(req, env) {
   const sid = req.headers.get('X-Rider')
   guard(driver || /^[a-f0-9-]{36}$/.test(sid || ''))
   const me = driver ? 'driver' : await digest(sid)
+  if (op === 'riderAccounts' || op === 'deleteAccount') {
+    guard(driver)
+    return manageRiders(db, b)
+  }
+  if (
+    !driver &&
+    [
+      'profile',
+      'saveProfile',
+      'request',
+      'addCard',
+      'saveCard',
+      'saveMusic',
+    ].includes(op)
+  ) {
+    const removed = await db
+      .prepare('SELECT id FROM profiles WHERE id=?')
+      .bind('removed:' + me)
+      .first()
+    if (removed)
+      return answer({ removed: true, error: 'This account was deleted.' }, 410)
+  }
   if (op === 'registerPush' || op === 'removePush') {
     guard(
       driver &&
@@ -373,6 +467,29 @@ async function serve(req, env) {
       mail: !!(env.RESEND_API_KEY && env.RESEND_FROM),
     })
   }
+  if (
+    [
+      'driverCards',
+      'driverAddCard',
+      'driverSaveCard',
+      'driverRemoveCard',
+    ].includes(op)
+  ) {
+    guard(driver)
+    return driverWallet(env, b)
+  }
+  if (
+    [
+      'stripeBrowse',
+      'stripeLink',
+      'stripeLinked',
+      'stripeRefresh',
+      'stripeReturn',
+    ].includes(op)
+  ) {
+    guard(driver)
+    return outsideStripe(env, b)
+  }
   if (op === 'transactions') return transactions(env, me, driver, b)
   if (op === 'contacts' || op === 'saveContact') {
     guard(driver)
@@ -383,7 +500,14 @@ async function serve(req, env) {
   if (op === 'paymentHealth') {
     guard(driver)
     const check = await stripe(env, 'balance')
-    return answer({ connected: check.livemode === true })
+    const account = await stripeAccount(env)
+    return answer({
+      connected: check.livemode === true,
+      account: account.id,
+      enabled:
+        account.charges_enabled &&
+        account.capabilities?.card_payments === 'active',
+    })
   }
   if (op === 'suggest') return suggest(env, b)
   if (op === 'due') {
@@ -434,6 +558,9 @@ async function serve(req, env) {
       'rideRoute',
       'editPrice',
       'refund',
+      'driverCard',
+      'rideWallets',
+      'chargeSaved',
       'pickupCheckout',
       'closePayment',
       'markPaid',

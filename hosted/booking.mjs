@@ -246,6 +246,8 @@ const bookingReply = (data, driver) =>
       .map(
         ({
           billing,
+          pickupBackup,
+          paymentURL,
           consent,
           smsConsent,
           contactId,
@@ -254,6 +256,7 @@ const bookingReply = (data, driver) =>
           ...trip
         }) => ({
           ...trip,
+          ...(driver && paymentURL ? { paymentURL: 'open' } : {}),
           messages: trip.messages
             .filter((m) => driver || !m.smsId)
             .map(({ smsId, ...m }) => m),
@@ -668,8 +671,15 @@ async function bookings(env, me, driver, b) {
       if (env.TWILIO_SERVICE) await smsQueue(env, t, before).catch(() => {})
       return
     }
+    const starting =
+      before.status !== t.status && ['on the way', 'riding'].includes(t.status)
     const saved = await db
-      .prepare('UPDATE trips SET body=? WHERE id=? AND body=?')
+      .prepare(
+        'UPDATE trips SET body=? WHERE id=? AND body=?' +
+          (starting
+            ? " AND NOT EXISTS (SELECT 1 FROM trips other WHERE other.id<>trips.id AND json_extract(other.body,'$.status') IN ('on the way','arrived','riding'))"
+            : ''),
+      )
       .bind(body, t.id, original)
       .run()
     guard(saved.meta.changes, 'Ride changed. Refresh and try again.')
@@ -825,10 +835,86 @@ async function bookings(env, me, driver, b) {
     )
     return jsonReply(await list())
   }
+  if (['rideWallets', 'chargeSaved'].includes(b.op)) {
+    guard(
+      driver &&
+        (t.direct || t.cash) &&
+        !t.deferred &&
+        !t.paid &&
+        ['approved', 'on the way', 'arrived'].includes(t.status),
+    )
+    const accounts = await rideWallets(db, t, row.owner)
+    if (b.op === 'rideWallets') return answer({ accounts })
+    guard(
+      accounts.some((a) => a.id === b.account) &&
+        b.amount === t.fare + t.tip &&
+        !t.paymentURL &&
+        !t.billing?.intent &&
+        !t.billing?.session,
+      'Refresh this ride before charging.',
+    )
+    const saved = await cardAccount(
+      env,
+      b.account,
+      { op: 'request', card: b.card },
+      true,
+    )
+    await createPickupPayment(env, t, row.owner, { ...saved, id: b.card })
+    t.billing.savedCard = b.card
+    // Reserve the ride with a versioned write before confirming any charge.
+    await write()
+    const intent = t.billing.intent
+    await stripe(
+      env,
+      'payment_intents/' + encodeURIComponent(intent) + '/confirm',
+      {
+        payment_method: saved.method,
+        off_session: 'true',
+      },
+      'saved-' + intent,
+    )
+    await reconcilePickup(env, t)
+    await write()
+    guard(t.paid, 'Check payment before retrying.')
+    return jsonReply(await list())
+  }
+  if (b.op === 'driverCard') {
+    guard(
+      driver &&
+        (t.direct || t.cash) &&
+        !t.paid &&
+        !t.deferred &&
+        ['approved', 'on the way', 'arrived'].includes(t.status) &&
+        b.amount === t.fare + t.tip &&
+        !t.billing?.session,
+      'Refresh the ride and confirm the unpaid total.',
+    )
+    guard(
+      env.STRIPE_PUBLIC?.startsWith('pk_live_'),
+      'Live card entry unavailable.',
+    )
+    if (t.billing?.intent) {
+      guard(
+        t.paymentURL && !t.billing.savedCard,
+        'Resolve the existing payment first.',
+      )
+      await reconcilePickup(env, t)
+    }
+    if (!t.paid && !t.billing?.intent)
+      await createPickupPayment(env, t, row.owner)
+    await write()
+    return answer({
+      paid: t.paid,
+      pk: env.STRIPE_PUBLIC,
+      secret: t.paid
+        ? undefined
+        : decodeURIComponent(t.paymentURL.split('#')[1]),
+    })
+  }
   if (b.op === 'closePayment') {
     guard(
       driver &&
-        t.direct &&
+        (t.direct || (t.cash && t.paymentURL)) &&
         !t.paid &&
         ['approved', 'on the way', 'arrived'].includes(t.status) &&
         t.billing?.intent,
@@ -840,7 +926,7 @@ async function bookings(env, me, driver, b) {
   if (b.op === 'pickupCheckout' || b.op === 'checkPayment') {
     guard(
       driver &&
-        t.direct &&
+        (t.direct || (t.cash && t.paymentURL && b.op === 'checkPayment')) &&
         !t.paid &&
         ['approved', 'on the way', 'arrived'].includes(t.status),
     )
@@ -887,6 +973,7 @@ async function bookings(env, me, driver, b) {
   } else if (b.op === 'cash') {
     guard(
       driver &&
+        !t.paymentURL &&
         (t.cash ||
           (t.direct &&
             !t.stops.length &&
@@ -902,7 +989,11 @@ async function bookings(env, me, driver, b) {
     guard(!['setup', 'charging', 'refunding'].includes(t.status))
     t.messages.push({ driver, text: clean(b.text, 600), time: Date.now() })
   } else if (b.op === 'cancel') {
-    if (t.direct && !t.paid && (t.billing?.session || t.billing?.intent)) {
+    if (
+      (t.direct || t.paymentURL) &&
+      !t.paid &&
+      (t.billing?.session || t.billing?.intent)
+    ) {
       await reconcilePickup(env, t, true)
     }
     guard(
@@ -959,7 +1050,20 @@ async function bookings(env, me, driver, b) {
       arrived: ['riding'],
       riding: ['completed'],
     }
-    guard(targets[t.status]?.includes(b.status), 'Refresh this ride')
+    const early =
+      b.early === true &&
+      b.status === 'riding' &&
+      ['approved', 'on the way', 'arrived'].includes(t.status)
+    guard(early || targets[t.status]?.includes(b.status), 'Refresh this ride')
+    if (early) {
+      guard(t.paid && !t.deferred, 'Collect payment before starting the ride.')
+      guard(
+        !(await list()).some((x) => x.id !== t.id && underway(x)),
+        'Complete the current ride first.',
+      )
+      t.arrival ??= Date.now()
+      t.startedAt = Date.now()
+    }
     if (b.status === 'approved') {
       guard(t.billing?.method && t.consent, 'Card setup required')
       guard(b.due || t.time > Date.now(), 'Pickup has passed')
