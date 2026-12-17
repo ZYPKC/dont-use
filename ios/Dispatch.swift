@@ -49,6 +49,7 @@ struct Pickup: Decodable, Identifiable {
 struct RidePreference: Decodable {
     let num:Int
     let emoji,title,detail:String
+    let climateID:String?
 }
 struct Snapshot: Decodable {
     let rideRequests:[RidePreference]?

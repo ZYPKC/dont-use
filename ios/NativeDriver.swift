@@ -1,4 +1,5 @@
 import SwiftUI
+import MessageUI
 import MapKit
 import CoreImage.CIFilterBuiltins
 
@@ -145,11 +146,13 @@ struct RidePreferenceAlert: View {
                     Button {
                         accepting=true
                         Task {
-                            await store.call("acceptRideType",["num":request.num,"epoch":state.epoch])
+                            var args:[String:Any]=["num":request.num,"epoch":state.epoch]
+                            if let climateID=request.climateID {args["climateID"]=climateID}
+                            await store.call("acceptRideType",args)
                             accepting=false
                         }
                     } label: {
-                        Text("Accept").font(.headline).frame(maxWidth:.infinity).padding()
+                        Text(request.climateID == nil ? "Accept" : "Acknowledge").font(.headline).frame(maxWidth:.infinity).padding()
                             .background(Color.brandGold,in:RoundedRectangle(cornerRadius:16)).foregroundStyle(.black)
                     }.disabled(accepting)
                 }.multilineTextAlignment(.center).foregroundStyle(.white).padding(24)
@@ -982,6 +985,128 @@ struct TripScreen: View {
         }
     }
 }
+private struct RiderFeedback:Identifiable,Decodable {
+    let id,stars:Int
+    let created:Double
+    let kind,name,email,phone,comments:String
+    var heading:String {kind=="review" ? "Review · \(stars)/5" : "Suggestion"}
+    var date:String {Date(timeIntervalSince1970:created/1000).formatted()}
+    var lines:String {
+        [heading,date,name.isEmpty ? "Anonymous" : name,phone,email,comments].filter{!$0.isEmpty}.joined(separator:"\n")
+    }
+}
+private struct InboxPage:Decodable {let items:[RiderFeedback]}
+private struct FeedbackMail:Identifiable {let id=UUID();let body:String}
+private struct MailSheet:UIViewControllerRepresentable {
+    let text:String
+    final class Coordinator:NSObject,MFMailComposeViewControllerDelegate {
+        func mailComposeController(_ controller:MFMailComposeViewController,didFinishWith result:MFMailComposeResult,error:Error?){
+            controller.dismiss(animated:true)
+        }
+    }
+    func makeCoordinator()->Coordinator {Coordinator()}
+    func makeUIViewController(context:Context)->MFMailComposeViewController {
+        let mail=MFMailComposeViewController()
+        mail.mailComposeDelegate=context.coordinator
+        mail.setToRecipients(["driverbrent@zypkc.com"])
+        mail.setSubject("ZYPKC rider feedback")
+        mail.setMessageBody(text,isHTML:false)
+        return mail
+    }
+    func updateUIViewController(_ controller:MFMailComposeViewController,context:Context){}
+}
+private struct FeedbackInbox:View {
+    @EnvironmentObject var store:DispatchStore
+    @State private var items:[RiderFeedback]=[]
+    @State private var picked=Set<Int>()
+    @State private var filter="All"
+    @State private var confirm=false
+    @State private var loading=false
+    @State private var message=""
+    @State private var mail:FeedbackMail?
+    private var visible:[RiderFeedback] {items.filter{filter=="All" || $0.kind==filter}}
+    private var selection:[RiderFeedback] {visible.filter{picked.contains($0.id)}}
+    var body:some View {
+        List {
+            Picker("Show",selection:$filter){
+                Text("All").tag("All")
+                Text("Reviews").tag("review")
+                Text("Suggestions").tag("suggestion")
+            }.pickerStyle(.segmented).onChange(of:filter){_,_ in picked.removeAll()}
+            if loading {ProgressView()}
+            if !message.isEmpty {Text(message)}
+            if visible.isEmpty && !loading && message.isEmpty {Text("No feedback yet.")}
+            ForEach(visible){item in
+                Button {
+                    if picked.contains(item.id){picked.remove(item.id)}else{picked.insert(item.id)}
+                } label:{
+                    HStack(alignment:.top){
+                        Image(systemName:picked.contains(item.id) ? "checkmark.circle.fill":"circle")
+                        VStack(alignment:.leading,spacing:6){
+                            Text(item.heading).bold()
+                            Text(item.date).font(.caption).foregroundStyle(.secondary)
+                            Text(item.name.isEmpty ? "Anonymous":item.name).foregroundStyle(.white)
+                            if !item.phone.isEmpty {Text(item.phone)}
+                            if !item.email.isEmpty {Text(item.email)}
+                            if !item.comments.isEmpty {Text(item.comments).foregroundStyle(.white)}
+                        }
+                    }
+                }
+            }
+        }.navigationTitle("Rider feedback").navigationBarTitleDisplayMode(.inline)
+        .task {await loadInbox()}.refreshable {await loadInbox()}
+        .safeAreaInset(edge:.bottom){
+            HStack {
+                Button(picked.count==visible.count ? "Clear":"Select all"){
+                    picked=picked.count==visible.count ? [] : Set(visible.map{$0.id})
+                }
+                Spacer()
+                if MFMailComposeViewController.canSendMail(){
+                    Button("Email (\(selection.count))"){mail=FeedbackMail(body:exportText)}.disabled(picked.isEmpty)
+                } else {
+                    ShareLink(item:exportText,subject:Text("ZYPKC rider feedback")){Text("Share (\(selection.count))")}.disabled(picked.isEmpty)
+                }
+                Spacer()
+                Button("Delete",role:.destructive){confirm=true}.disabled(picked.isEmpty)
+            }.disabled(loading || visible.isEmpty).padding().background(.ultraThinMaterial)
+        }
+        .sheet(item:$mail){draft in MailSheet(text:draft.body)}
+        .confirmationDialog("Delete \(selection.count) selected entries?",isPresented:$confirm,titleVisibility:.visible){
+            Button("Delete permanently",role:.destructive){Task{await removePicked()}}
+        }
+    }
+    private var exportText:String {selection.map{$0.lines}.joined(separator:"\n\n────────\n\n")}
+    private func loadInbox() async {
+        guard !loading else{return}
+        loading=true;message=""
+        defer{loading=false}
+        do {
+            var rows:[RiderFeedback]=[]
+            while !Task.isCancelled {
+                var args:[String:Any]=[:]
+                if let last=rows.last {args["before"]=last.id}
+                let page=try await store.dispatchRequest("feedbackInbox",args,as:InboxPage.self)
+                rows.append(contentsOf:page.items)
+                if page.items.count<100 {break}
+            }
+            items=rows;picked.removeAll()
+        }catch{message=error.localizedDescription}
+    }
+    private func removePicked() async {
+        loading=true
+        do {
+            let ids=selection.map{$0.id}
+            for start in stride(from:0,to:ids.count,by:200){
+                let batch=Array(ids.dropFirst(start).prefix(200))
+                _ = try await store.dispatchRequest("deleteFeedback",["ids":batch],as:[String:Bool].self)
+                items.removeAll{batch.contains($0.id)}
+                picked.subtract(batch)
+            }
+        }catch{message=error.localizedDescription}
+        loading=false
+    }
+}
+
 struct Options: View {
     @EnvironmentObject var store:DispatchStore
     @AppStorage("pickupBuffer") private var buffer=5
@@ -997,6 +1122,7 @@ struct Options: View {
                             }
                     }
                 }
+                NavigationLink {FeedbackInbox()} label:{Label("Reviews & Suggestions",systemImage:"star.bubble")}
                 Section("Pickup alerts"){
                     Stepper("Arrive \(buffer) min early",value:$buffer,in:0...30)
                     if !store.alertWarning.isEmpty {Text(store.alertWarning)}
