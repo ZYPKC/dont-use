@@ -40,10 +40,8 @@ plutil -create xml1 "$entitlements"
 /usr/libexec/PlistBuddy -c "Add :aps-environment string production" "$entitlements"
 if [[ "$(read_profile Entitlements:com.apple.developer.carplay-maps 2>/dev/null || true)" == true ]]; then
   capability=com.apple.developer.carplay-maps
-  delegate=CarDisplayDelegate
 elif [[ "$(read_profile Entitlements:com.apple.developer.carplay-driving-task 2>/dev/null || true)" == true ]]; then
   capability=com.apple.developer.carplay-driving-task
-  delegate=DriverTaskDelegate
 else
   echo "::error::CarPlay entitlement missing from the Ad Hoc profile."
   exit 1
@@ -55,7 +53,7 @@ fi
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication array" \
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0 dict" \
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneClassName string CPTemplateApplicationScene" \
-    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName string ZYPKC.$delegate" Info.plist
+    -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName string ZYPKC.CarDisplayDelegate" Info.plist
 xcodebuild -project ZYPKC.xcodeproj -scheme ZYPKC -configuration Release -destination 'generic/platform=iOS' -archivePath build/ZYPKC.xcarchive DRIVER_IDENTITY="$identity" DRIVER_PROFILE="$uuid" DRIVER_ENTITLEMENTS="$entitlements" archive
 cat > "$work/export.plist" <<EOF
 <plist version="1.0"><dict>
@@ -76,5 +74,5 @@ echo "Verified signed $capability"
 cmp "$profile" "$work"/Payload/*.app/embedded.mobileprovision
 for plist in "$work"/Payload/*.app/Info.plist; do
   [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "4.0" ]]
-  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "15" ]]
+  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "16" ]]
 done

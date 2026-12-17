@@ -2,12 +2,20 @@ import CarPlay
 import MapKit
 import SwiftUI
 
-// The signing pipeline registers this scene only for navigation profiles.
+// Register both CarPlay connection signatures. iOS supplies the window for map sessions.
 @MainActor
 final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMapTemplateDelegate {
     private let store=DispatchStore.shared
     private let guide=RoadGuide.shared
-    private let template=CPMapTemplate()
+    private lazy var template=CPMapTemplate()
+    private let tasks=DrivingTaskScreen()
+    func templateApplicationScene(_ scene:CPTemplateApplicationScene,didConnect controller:CPInterfaceController) {
+        guard display == nil else{return}
+        tasks.connect(controller)
+    }
+    func templateApplicationScene(_ scene:CPTemplateApplicationScene,didDisconnectInterfaceController controller:CPInterfaceController) {
+        tasks.disconnect()
+    }
     private var session:CPNavigationSession?
     private var trip:CPTrip?
     private var leg=""
@@ -139,6 +147,7 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
     private var display:CPWindow?
     private var monitor:Task<Void,Never>?
     func templateApplicationScene(_ scene:CPTemplateApplicationScene,didConnect interfaceController:CPInterfaceController,to window:CPWindow) {
+        tasks.disconnect()
         controller=interfaceController
         display=window
         let store=DispatchStore.shared
@@ -159,7 +168,7 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
         }
         monitor=Task {await store.loop()}
     }
-    func templateApplicationScene(_ scene:CPTemplateApplicationScene,didDisconnectInterfaceController interfaceController:CPInterfaceController,from window:CPWindow) {
+    func templateApplicationScene(_ scene:CPTemplateApplicationScene,didDisconnect interfaceController:CPInterfaceController,from window:CPWindow) {
         monitor?.cancel()
         monitor=nil
         ticking?.cancel();ticking=nil;finish();canceled="";controls="";confirmRide=nil
@@ -171,7 +180,7 @@ final class CarDisplayDelegate:NSObject,CPTemplateApplicationSceneDelegate,CPMap
 
 // Apple delivers the non-window scene callbacks for the Driving Task entitlement.
 @MainActor
-final class DriverTaskDelegate:NSObject,CPTemplateApplicationSceneDelegate {
+private final class DrivingTaskScreen {
     private let store=DispatchStore.shared
     private var list:CPListTemplate?
     private var monitor:Task<Void,Never>?
@@ -184,7 +193,8 @@ final class DriverTaskDelegate:NSObject,CPTemplateApplicationSceneDelegate {
         store.trips.first{["riding","arrived","on the way"].contains($0.status)} ?? store.upcoming
     }
 
-    func templateApplicationScene(_ scene:CPTemplateApplicationScene,didConnect controller:CPInterfaceController) {
+    func connect(_ controller:CPInterfaceController) {
+        disconnect()
         let root=CPListTemplate(title:"ZYPKC Driver",sections:[])
         list=root
         last=""
@@ -198,7 +208,7 @@ final class DriverTaskDelegate:NSObject,CPTemplateApplicationSceneDelegate {
             }
         }
     }
-    func templateApplicationScene(_ scene:CPTemplateApplicationScene,didDisconnect controller:CPInterfaceController) {
+    func disconnect() {
         monitor?.cancel()
         polling?.cancel()
         list=nil
