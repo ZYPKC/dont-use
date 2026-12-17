@@ -297,6 +297,7 @@ const bookingReply = (data, driver) =>
       .map(
         ({
           billing,
+          driverDeletedAt,
           pickupBackup,
           paymentURL,
           consent,
@@ -321,7 +322,9 @@ async function bookings(env, me, driver, b) {
   const db = env.DB
   const list = async () => {
     const query = driver
-      ? db.prepare('SELECT body FROM trips ORDER BY pickup DESC LIMIT 500')
+      ? db.prepare(
+          "SELECT body FROM trips WHERE json_extract(body,'$.driverDeletedAt') IS NULL AND json_extract(body,'$.status')<>'setup' ORDER BY pickup DESC LIMIT 500",
+        )
       : db
           .prepare(
             'SELECT body FROM trips WHERE owner=? ORDER BY pickup DESC LIMIT 500',
@@ -688,6 +691,28 @@ async function bookings(env, me, driver, b) {
     .first()
   guard(row && (driver || me === row.owner))
   const t = JSON.parse(row.body)
+  if (b.op === 'deleteRide') {
+    guard(driver)
+    guard(
+      ['completed', 'canceled', 'declined', 'expired'].includes(t.status),
+      'Finish, decline or cancel this ride before deleting it.',
+    )
+    guard(
+      !t.refundRequest && t.refundStatus !== 'pending',
+      'A refund is still pending.',
+    )
+    // Keep the original for receipts, payment reconciliation and rider history.
+    if (!t.driverDeletedAt) {
+      const result = await db
+        .prepare(
+          "UPDATE trips SET body=json_set(body,'$.driverDeletedAt',?) WHERE id=? AND body=?",
+        )
+        .bind(Date.now(), b.trip, row.body)
+        .run()
+      guard(result.meta.changes === 1, 'Ride changed. Refresh and retry.')
+    }
+    return jsonReply(await list())
+  }
   if (b.op === 'rideRoute') {
     guard(driver)
     const points = [t.from, ...t.stops, t.to],

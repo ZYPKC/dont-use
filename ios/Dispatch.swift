@@ -309,7 +309,7 @@ final class DispatchStore: NSObject, ObservableObject {
                 let directory=try JSONDecoder().decode(ContactList.self,from:data)
                 contacts=directory.contacts
                 hiddenCustomers=Set(directory.hidden ?? [])
-            } else if ["trips","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout","closePayment","editPrice","markPaid","refund","chargeSaved"].contains(op) {
+            } else if ["trips","deleteRide","message","status","cancel","request","cash","rate","checkPayment","pickupCheckout","closePayment","editPrice","markPaid","refund","chargeSaved"].contains(op) {
                 trips=try JSONDecoder().decode(TripList.self,from:data).trips.sorted{$0.time<$1.time}
                 tripsLoaded=true
                 if op=="status" || op=="cancel" {locator.stopUpdatingLocation()}

@@ -1030,6 +1030,7 @@ struct TripScreen: View {
     @State private var editingRidePrice=false
     @State private var editedPrice=""
     @State var cancelRide=false
+    @State private var confirmDeleteRide=false
     @Environment(\.dismiss) private var dismiss
     @State private var detailsOpen=false
     private var active:Pickup? {store.trips.first{$0.id==id && ["approved","on the way","arrived","riding"].contains($0.status)}}
@@ -1136,6 +1137,26 @@ struct TripScreen: View {
                         }
                     }
                 }
+                }
+                if ["completed","declined","expired","canceled"].contains(t.status) {
+                    Section {
+                        Button("Delete Ride", role: .destructive) { confirmDeleteRide=true }
+                            .disabled(store.busy || t.refundRequest != nil || t.refundStatus == "pending")
+                            .alert("Delete ride for \(t.name)?", isPresented: $confirmDeleteRide) {
+                                Button("Cancel", role: .cancel) {}
+                                Button("Delete Ride", role: .destructive) {
+                                    Task {
+                                        await store.call("deleteRide", ["trip":id])
+                                        if !store.trips.contains(where: { $0.id == id }) { closeRide() }
+                                    }
+                                }
+                            } message: {
+                                Text("\(t.date.rideStamp) · \(t.amount)\nRemove from Schedule and driver ride history? Rider history and payment records will remain. No refund will be issued.")
+                            }
+                        if t.refundRequest != nil || t.refundStatus == "pending" {
+                            Text("A refund is pending. Check Payments & refunds.").font(.footnote)
+                        }
+                    }
                 }
                 if t.direct != true {DisclosureGroup("Messages") {
                     ForEach(t.messages.indices,id:\.self){i in

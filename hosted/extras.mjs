@@ -27,15 +27,18 @@ async function removeCustomer(db, b) {
   const key = 'hiddenCustomer:' + phone,
     marker = uid()
   const won = 'EXISTS(SELECT 1 FROM profiles WHERE id=? AND body=?)'
+  // Unsubmitted checkouts are hidden from the driver and aren't booked rides.
+  const blocker = `SELECT json_extract(body,'$.status') AS status,
+    (json_extract(body,'$.refundRequest') IS NOT NULL OR coalesce(json_extract(body,'$.refundStatus'),'')='pending') AS refund
+    FROM trips WHERE (substr(json_extract(body,'$.phone'),-10)=? OR nullif(json_extract(body,'$.contactId'),'')=?)
+    AND (json_extract(body,'$.status') NOT IN ('setup','completed','declined','expired','canceled')
+    OR json_extract(body,'$.refundRequest') IS NOT NULL OR json_extract(body,'$.refundStatus')='pending')`
   const result = await db.batch([
     db
       .prepare(
         `INSERT OR REPLACE INTO profiles(id,body)
       SELECT ?,? WHERE COALESCE((SELECT body FROM driver_contacts WHERE phone=?),'')=?
-      AND NOT EXISTS(SELECT 1 FROM trips WHERE
-      (substr(json_extract(body,'$.phone'),-10)=? OR json_extract(body,'$.contactId')=?)
-      AND (json_extract(body,'$.status') NOT IN ('completed','declined','expired','canceled')
-       OR json_extract(body,'$.refundRequest') IS NOT NULL OR json_extract(body,'$.refundStatus')='pending'))`,
+      AND NOT EXISTS(${blocker})`,
       )
       .bind(key, marker, phone, contact?.body || '', phone, id),
     db
@@ -56,10 +59,12 @@ async function removeCustomer(db, b) {
       )
       .bind(id, key, marker),
   ])
-  guard(
-    result[0].meta.changes === 1,
-    'Complete open rides and refunds first, then refresh Customers.',
-  )
+  if (result[0].meta.changes !== 1) {
+    const reason = await db.prepare(blocker).bind(phone, id).first()
+    guard(!reason?.refund, 'A refund is pending. Check Payments & refunds.')
+    guard(!reason, `A ride is still ${reason?.status}. Check Ride history.`)
+    guard(false, 'Customer changed. Refresh and retry.')
+  }
   return answer({ ok: true })
 }
 async function contacts(db, b) {

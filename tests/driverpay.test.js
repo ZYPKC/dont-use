@@ -366,8 +366,34 @@ test('Driver saved cards, pickup payment, early start and outside charges', asyn
 
   const removal = { id: contact.id, phone, revision: contact.revision }
   await call('deleteContact', removal, false, 400)
-  await call('deleteContact', removal, true, 400)
+  assert.match(
+    (await call('deleteContact', removal, true, 400)).error,
+    /ride is still/,
+  )
+  await call('deleteRide', { trip }, true, 400)
   db.exec("UPDATE trips SET body=json_set(body,'$.status','completed')")
+  db.prepare('INSERT INTO trips VALUES (?,?,?,?)').run(
+    'unfinished',
+    account,
+    ride.time,
+    JSON.stringify({
+      ...ride,
+      id: 'unfinished',
+      status: 'setup',
+      contactId: contact.id,
+    }),
+  )
+  db.prepare(
+    "UPDATE trips SET body=json_set(body,'$.refundStatus','pending') WHERE id=?",
+  ).run(trip)
+  assert.match(
+    (await call('deleteContact', removal, true, 400)).error,
+    /refund is pending/,
+  )
+  await call('deleteRide', { trip }, true, 400)
+  db.prepare(
+    "UPDATE trips SET body=json_remove(body,'$.refundStatus') WHERE id=?",
+  ).run(trip)
   await call('deleteContact', { ...removal, revision: 'bad' }, true, 400)
   assert.ok((await call('deleteContact', removal)).ok)
   const directory = await call('contacts')
@@ -376,5 +402,17 @@ test('Driver saved cards, pickup payment, early start and outside charges', asyn
   assert.equal((await call('stripeLinked', ref)).items.length, 1)
   assert.equal((await call('riderAccounts')).accounts.length, 1)
   assert.equal((await call('trips')).trips.length, 2)
+  assert.equal(lookup('unfinished').status, 'setup')
+  await call('deleteRide', { trip }, false, 400)
+  const beforeDelete = lookup(trip)
+  assert.equal((await call('deleteRide', { trip })).trips.length, 1)
+  assert.equal((await call('deleteRide', { trip })).trips.length, 1)
+  assert.equal(
+    (await call('trips')).trips.some((t) => t.id === trip),
+    false,
+  )
+  const { driverDeletedAt, ...afterDelete } = lookup(trip)
+  assert.ok(driverDeletedAt)
+  assert.deepEqual(afterDelete, beforeDelete)
   assert.equal((await call('saveContact', user)).hidden.length, 0)
 })

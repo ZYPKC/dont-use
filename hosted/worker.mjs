@@ -570,6 +570,7 @@ async function serve(req, env) {
       'request',
       'estimate',
       'scheduleRide',
+      'deleteRide',
       'rideRoute',
       'editPrice',
       'refund',
