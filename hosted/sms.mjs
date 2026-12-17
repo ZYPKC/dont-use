@@ -60,7 +60,22 @@ async function scheduledConsent(db, t) {
     return null
   return { ...choice, account: rows[0].id }
 }
+function rideConsent(t) {
+  guard(/^\d{10}$/.test(t.phone.slice(-10)), 'Check the rider number.')
+  return {
+    optedIn: true,
+    number: '+1' + t.phone.slice(-10),
+    recordedAt: Date.now(),
+    disclosure: 'driver-verbal-v1',
+    ride: t.id,
+  }
+}
+const verbal = (t) =>
+  t.smsConsent?.disclosure === 'driver-verbal-v1' &&
+  !!t.id &&
+  t.smsConsent.ride === t.id
 async function currentConsent(db, t) {
+  if (verbal(t)) return true
   if (!t.direct) return true
   const active = await scheduledConsent(db, t)
   return (
@@ -71,7 +86,7 @@ async function currentConsent(db, t) {
 }
 const smsPhone = (t) =>
   t.smsConsent?.optedIn === true &&
-  (!t.direct || !!t.smsConsent.account) &&
+  (!t.direct || !!t.smsConsent.account || verbal(t)) &&
   /^\+1\d{10}$/.test(t.smsConsent.number) &&
   t.smsConsent.number === '+1' + t.phone.slice(-10)
     ? t.smsConsent.number
@@ -164,7 +179,7 @@ async function smsQueue(env, t, before, reminder = false) {
     db = env.DB
   const inserted = await db
     .prepare(
-      "INSERT OR IGNORE INTO sms_events(id,trip,phone,created,expires,body,state) SELECT ?,?,?,?,?,?,'queued' WHERE NOT EXISTS(SELECT 1 FROM sms_preferences WHERE phone=? AND stopped=1)",
+      "INSERT OR IGNORE INTO sms_events(id,trip,phone,created,expires,body,state) SELECT ?,?,?,?,?,?,'queued' WHERE NOT EXISTS(SELECT 1 FROM sms_preferences WHERE phone=? AND stopped=1) ON CONFLICT(id) DO UPDATE SET state='queued',created=excluded.created,expires=excluded.expires,body=excluded.body WHERE sms_events.state='obsolete' AND sms_events.attempts=0 AND sms_events.phone=excluded.phone",
     )
     .bind(
       id,
@@ -317,7 +332,9 @@ async function twilioHook(req, env, path) {
   if (
     params.size !== Object.keys(data).length ||
     data.AccountSid !== env.TWILIO_ACCOUNT ||
-    !/^SM[a-fA-F0-9]{32}$/.test(data.MessageSid)
+    !(path === 'voice'
+      ? /^CA[a-fA-F0-9]{32}$/.test(data.CallSid)
+      : /^SM[a-fA-F0-9]{32}$/.test(data.MessageSid))
   )
     return deny()
   const enc = new TextEncoder()
@@ -348,6 +365,40 @@ async function twilioHook(req, env, path) {
   } catch {}
   if (!valid) return deny()
   const db = env.DB
+  if (path === 'voice') {
+    const ticket = await db
+      .prepare("SELECT body FROM profiles WHERE id='voice:driver'")
+      .first()
+    if (
+      !ticket ||
+      data.Digits !== '1' ||
+      data.To !== driverLine ||
+      data.From !== env.TWILIO_FROM
+    )
+      return deny()
+    const { sid, trip, expires, number } = JSON.parse(ticket.body)
+    if (sid !== data.CallSid || expires < Date.now()) return deny()
+    const row = await db
+      .prepare('SELECT body FROM trips WHERE id=?')
+      .bind(trip)
+      .first()
+    if (!row) return deny()
+    const ride = JSON.parse(row.body)
+    if (!canContact(ride) || riderLine(ride) !== number) return deny()
+    const used = await db
+      .prepare("DELETE FROM profiles WHERE id='voice:driver' AND body=?")
+      .bind(ticket.body)
+      .run()
+    if (!used.meta.changes) return deny()
+    return new Response(
+      '<Response><Dial timeout="25" callerId="' +
+        env.TWILIO_FROM +
+        '"><Number>' +
+        number +
+        '</Number></Dial></Response>',
+      { headers: { 'Content-Type': 'text/xml' } },
+    )
+  }
   if (path === 'status') {
     if (
       ['sent', 'delivered', 'undelivered', 'failed'].includes(
@@ -432,4 +483,162 @@ async function twilioHook(req, env, path) {
     }
   }
   return new Response('Retry', { status: 503 })
+}
+
+const driverLine = '+18164905539'
+const riderLine = (t) => '+1' + String(t.phone || '').slice(-10)
+const canContact = (t) =>
+  ['approved', 'on the way', 'arrived', 'riding'].includes(t.status) &&
+  /^\+1\d{10}$/.test(riderLine(t))
+async function callRider(env, t) {
+  const number = riderLine(t)
+  guard(
+    canContact(t) && smsEnabled(env) && /^\+1\d{10}$/.test(env.TWILIO_FROM),
+    'Calling unavailable.',
+  )
+  guard(
+    number !== driverLine && number !== env.TWILIO_FROM,
+    'This ride uses your own number. Choose another rider to call.',
+  )
+  const now = Date.now(),
+    lock = JSON.stringify({ expires: now + 45000 })
+  const won = await env.DB.prepare(
+    "INSERT INTO profiles(id,body) VALUES('voice:driver',?) ON CONFLICT(id) DO UPDATE SET body=excluded.body WHERE json_extract(profiles.body,'$.expires')<?",
+  )
+    .bind(lock, now)
+    .run()
+  guard(won.meta.changes, 'A call is already connecting.')
+  const r = await fetch(
+    'https://api.twilio.com/2010-04-01/Accounts/' +
+      env.TWILIO_ACCOUNT +
+      '/Calls.json',
+    {
+      method: 'POST',
+      headers: smsHeaders(env),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8000),
+      body: new URLSearchParams({
+        From: env.TWILIO_FROM,
+        To: driverLine,
+        Timeout: '25',
+        Twiml:
+          '<Response><Gather numDigits="1" timeout="8" method="POST" action="' +
+          smsBase +
+          'voice"><Say>ZYP K C. Press one to connect to your rider.</Say></Gather><Hangup/></Response>',
+      }),
+    },
+  )
+  const data = await r.json()
+  guard(
+    r.ok && /^CA[a-fA-F0-9]{32}$/.test(data.sid),
+    'Twilio could not start the call. ' + (Number(data.code) || r.status),
+  )
+  const saved = await env.DB.prepare(
+    "UPDATE profiles SET body=? WHERE id='voice:driver' AND body=?",
+  )
+    .bind(
+      JSON.stringify({
+        sid: data.sid,
+        trip: t.id,
+        number,
+        expires: now + 45000,
+      }),
+      lock,
+    )
+    .run()
+  guard(saved.meta.changes, 'Call expired.')
+  return answer({ ok: true })
+}
+async function contactRide(env, b) {
+  const db = env.DB
+  const row = await db
+    .prepare('SELECT body FROM trips WHERE id=?')
+    .bind(clean(b.trip))
+    .first()
+  guard(row)
+  const t = JSON.parse(row.body)
+  if (b.op === 'callRider') return callRider(env, t)
+  const save = async () => {
+    const body = JSON.stringify(t)
+    const result = await db
+      .prepare('UPDATE trips SET body=? WHERE id=? AND body=?')
+      .bind(body, t.id, row.body)
+      .run()
+    guard(result.meta.changes, 'Ride changed. Refresh and try again.')
+    return body
+  }
+  if (b.op === 'emailReceipt') {
+    guard(
+      t.paid && t.status !== 'setup' && env.RESEND_API_KEY && env.RESEND_FROM,
+      'No payment receipt available.',
+    )
+    guard(
+      !t.pendingMail?.some((x) => x.receipt),
+      'A receipt is already queued.',
+    )
+    guard(
+      !t.lastReceiptRequest || Date.now() - t.lastReceiptRequest > 60000,
+      'Please wait one minute before resending.',
+    )
+    guard(t.email === b.email, 'Check the receipt address.')
+    queueNotice(env, { ...t, paid: false }, t)
+    const event = t.pendingMail?.at(-1)
+    guard(event?.receipt, 'Check the receipt email address.')
+    t.lastReceiptRequest = Date.now()
+    event.key += '-copy-' + t.lastReceiptRequest
+    const sent = JSON.parse(await deliverNotice(env, await save()))
+    return answer({ ok: !sent.pendingMail?.some((x) => x.key === event.key) })
+  }
+  guard(
+    canContact(t) && smsEnabled(env) && riderLine(t) !== env.TWILIO_FROM,
+    'Ride texts unavailable.',
+  )
+  const stopped = !!(
+    await db
+      .prepare('SELECT stopped FROM sms_preferences WHERE phone=?')
+      .bind(riderLine(t))
+      .first()
+  )?.stopped
+  let enabled = !stopped && !!smsPhone(t) && (await currentConsent(db, t))
+  if (b.op === 'enableRideTexts') {
+    guard(
+      !stopped && b.confirmed === true && b.number === riderLine(t),
+      'Verify permission and the rider number.',
+    )
+    if (!enabled) {
+      t.smsConsent = rideConsent(t)
+      await save()
+      enabled = true
+      if (t.status === 'arrived' && !t.walkUp)
+        await smsQueue(env, t, { ...t, status: 'on the way' })
+    }
+  }
+  if (b.op === 'driverText') {
+    guard(
+      enabled && b.number === riderLine(t),
+      'Ride texts are off for this number.',
+    )
+    const prior = JSON.parse(row.body)
+    const text = clean(b.text, 480)
+    guard(text && t.messages.length < 500, 'Check your message.')
+    t.messages.push({ driver: true, text, time: Date.now() })
+    await save()
+    await smsQueue({ ...env, defer: null }, t, prior)
+  }
+  const last = await db
+    .prepare(
+      'SELECT state,error,expires FROM sms_events WHERE trip=? ORDER BY created DESC,rowid DESC LIMIT 1',
+    )
+    .bind(t.id)
+    .first()
+  const state =
+    last?.state === 'queued' && last.expires < Date.now()
+      ? 'expired'
+      : last?.state
+  return answer({
+    enabled,
+    stopped,
+    state: state || 'none',
+    error: last?.error || null,
+  })
 }

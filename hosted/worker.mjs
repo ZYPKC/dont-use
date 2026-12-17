@@ -364,7 +364,11 @@ async function serve(req, env) {
       return new Response(null, { status: 503 })
     }
   }
-  if (path === '/twilio/inbound' || path === '/twilio/status') {
+  if (
+    path === '/twilio/inbound' ||
+    path === '/twilio/status' ||
+    path === '/twilio/voice'
+  ) {
     try {
       return await twilioHook(req, env, path.slice(8))
     } catch {
@@ -421,6 +425,18 @@ async function serve(req, env) {
   const sid = req.headers.get('X-Rider')
   guard(driver || /^[a-f0-9-]{36}$/.test(sid || ''))
   const me = driver ? 'driver' : await digest(sid)
+  if (
+    [
+      'contactStatus',
+      'callRider',
+      'enableRideTexts',
+      'driverText',
+      'emailReceipt',
+    ].includes(op)
+  ) {
+    guard(driver)
+    return contactRide(env, b)
+  }
   if (op === 'riderAccounts' || op === 'deleteAccount') {
     guard(driver)
     return manageRiders(db, b)

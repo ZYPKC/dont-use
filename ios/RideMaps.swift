@@ -14,6 +14,119 @@ struct RideLine:Decodable {
     }
 }
 
+struct ReceiptButton: View {
+    let trip:Pickup
+    @EnvironmentObject private var store:DispatchStore
+    @State private var confirm=false
+    @State private var sending=false
+    @State private var result=""
+    var body:some View {
+        if trip.paid && !trip.email.isEmpty {
+            Button {confirm=true} label:{Label("Resend Receipt",systemImage:"envelope")}
+                .disabled(sending)
+                .alert("Email receipt to \(trip.email)?",isPresented:$confirm){
+                    Button("Cancel",role:.cancel){}
+                    Button("Send"){
+                        sending=true
+                        Task {
+                            defer {sending=false}
+                            do {
+                                let response=try await store.dispatchRequest("emailReceipt",["trip":trip.id,"email":trip.email],as:[String:Bool].self)
+                                result=response["ok"] == true ? "Receipt accepted for delivery." : "Receipt queued for delivery."
+                            } catch {result=error.localizedDescription}
+                        }
+                    }
+                } message:{Text("This sends a copy. No new charge will be made.")}
+            if !result.isEmpty {Text(result).font(.footnote)}
+        }
+    }
+}
+
+private struct RiderContactSheet: View {
+    struct Status:Decodable {
+        let enabled,stopped:Bool
+        let state:String
+        let error:String?
+    }
+    let trip:Pickup
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store:DispatchStore
+    @State private var status:Status?
+    @State private var draft=""
+    @State private var notice=""
+    @State private var busy=false
+    @State private var permission=false
+    @State private var calling=false
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section(trip.name) {
+                    Button {calling=true} label:{Label("Call Rider",systemImage:"phone.fill")}
+                        .alert("Call \(trip.name)?",isPresented:$calling){
+                            Button("Cancel",role:.cancel){}
+                            Button("Call"){Task{await run("callRider")}}
+                        } message:{Text("Answer the call from ZYPKC and press 1 to connect. The rider sees (816) 427-6459.")}
+                    Text("Calls and texts use (816) 427-6459.").font(.footnote)
+                }
+                Section("Text Rider") {
+                    if let status {
+                        if status.stopped {
+                            Text("This number opted out. The rider can text START to (816) 427-6459.")
+                        } else if status.enabled {
+                            TextField("Message",text:$draft,axis:.vertical).lineLimit(2...6)
+                            Button("Send Text"){Task{await run("driverText")}}
+                                .disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || draft.count>480)
+                        } else {
+                            Text("Ride texts are off. Ask the rider before enabling them.")
+                            Button("Enable Ride Texts"){permission=true}
+                                .alert("Did the rider agree?",isPresented:$permission){
+                                    Button("Cancel",role:.cancel){}
+                                    Button("Yes, enable"){Task{await run("enableRideTexts")}}
+                                } message:{Text("Ask the rider if ZYPKC may text \(trip.phone.usPhone) about this ride, including arrival and payment. Optional. Frequency varies. Message and data rates may apply. Reply STOP to stop or HELP for help. If already at pickup, the arrival text will be requested now.")}
+                        }
+                        if status.state != "none" {
+                            Text("Last ride text · "+status.state.capitalized+(status.error.map{" · "+$0} ?? "")).font(.footnote)
+                        }
+                    }
+                    Button("Refresh status"){Task{await run("contactStatus")}}
+                }
+                if !notice.isEmpty {Text(notice).foregroundStyle(Color.brandGold)}
+                if !trip.messages.isEmpty {
+                    Section("Recent messages"){
+                        ForEach(trip.messages.indices.suffix(6),id:\.self){i in
+                            Text((trip.messages[i].driver ? "You · ":"Rider · ")+trip.messages[i].text)
+                        }
+                    }
+                }
+                ReceiptButton(trip:trip)
+            }
+            .disabled(busy)
+            .navigationTitle("Contact Rider").navigationBarTitleDisplayMode(.inline)
+            .toolbar{ToolbarItem(placement:.confirmationAction){Button("Done"){dismiss()}}}
+            .task{await run("contactStatus")}
+        }
+    }
+    private func run(_ op:String) async {
+        guard !busy else{return}
+        busy=true
+        defer {busy=false}
+        notice=""
+        let args:[String:Any]=["trip":trip.id,"number":"+1"+String(trip.phone.suffix(10)),"text":draft,"confirmed":op=="enableRideTexts"]
+        do {
+            if op=="callRider" {
+                _ = try await store.dispatchRequest(op,args,as:[String:Bool].self)
+                notice="Answer the ZYPKC call and press 1."
+            } else {
+                status=try await store.dispatchRequest(op,args,as:Status.self)
+                if op=="driverText" {
+                    draft=""
+                    await store.call("trips")
+                }
+            }
+        } catch {notice=error.localizedDescription}
+    }
+}
+
 struct PickupCountdown:View {
     let arrival:Double
     let pickup:Double
@@ -37,6 +150,7 @@ struct NavigationRide:View {
     @Binding var detailsOpen:Bool
     let back:()->Void
     @AppStorage("activeRideStop") private var savedStop=""
+    @State private var contacting=false
     @State private var ending=false
     @State private var working=false
     @State private var session=""
@@ -65,6 +179,7 @@ struct NavigationRide:View {
                 SpeedBadges().padding(.leading,14).padding(.bottom,32).allowsHitTesting(false)
             }
             .safeAreaInset(edge:.bottom,spacing:0){controls}
+            .sheet(isPresented:$contacting){RiderContactSheet(trip:trip)}
             .toolbar(.hidden,for:.navigationBar,.tabBar)
             .confirmationDialog("Complete the ride and disconnect passengers?",isPresented:$ending,titleVisibility:.visible) {
                 Button("End Ride",role:.destructive){
@@ -91,6 +206,13 @@ struct NavigationRide:View {
                 Button("Leave stop \(index+1) · Next destination"){savedStop=trip.id+":"+String(index+1)}
                     .font(.subheadline.bold()).padding(.horizontal,14).frame(minHeight:44)
                     .background(Color.plum,in:Capsule()).foregroundStyle(Color.brandGold)
+            }
+            if !trip.phone.isEmpty {
+                Button {contacting=true} label:{
+                    Label("Contact Rider",systemImage:"phone.bubble.fill")
+                        .font(.subheadline.bold()).padding(.horizontal,18).frame(minHeight:44)
+                        .foregroundStyle(Color.brandGold).background(Color.plum,in:Capsule())
+                }
             }
             HStack(spacing:3){
                 action("Go Enroute","location.fill","approved","on the way",trip.paid || trip.cash==true || trip.direct==true)
@@ -163,7 +285,7 @@ struct RideMap:View {
                     if let route=store.approachRoute {
                         MapPolyline(route.line).stroke(Color.red,lineWidth:6)
                     }
-                }.mapControls {MapUserLocationButton();MapCompass()}
+                }.mapStyle(.standard(elevation:.flat,showsTraffic:true)).mapControls {MapUserLocationButton();MapCompass()}
                  .id(store.approachRoute?.id)
             } else if trip.status=="on the way",let point=pickupTarget {
                 RoadGuidance(key:trip.id+":pickup",target:point,label:"Pickup",carDisplay:carDisplay).id("pickup"+trip.id)
@@ -176,11 +298,11 @@ struct RideMap:View {
                     }
                 } else {RouteDrawing(line:line)}
             } else if trip.status=="approved" && store.upcoming?.id==trip.id {
-                Map(initialPosition:.userLocation(fallback:.automatic)) {UserAnnotation()}
+                Map(initialPosition:.userLocation(fallback:.automatic),interactionModes:[.pan,.zoom]) {UserAnnotation()}.mapStyle(.standard(elevation:.flat))
             } else if carDisplay {
                 Map(initialPosition:.userLocation(followsHeading:true,fallback:.automatic),interactionModes:[]){
                     UserAnnotation()
-                }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll,showsTraffic:true))
+                }.mapStyle(.standard(elevation:.flat,pointsOfInterest:.excludingAll,showsTraffic:true))
                  .mapControls {}
             } else if !error.isEmpty {
                 VStack(spacing:12){
@@ -486,7 +608,7 @@ struct RoadGuidance:View {
         let lateral=carDisplay ? range*0.14*MKMapPointsPerMeterAtLatitude(fix.coordinate.latitude):0
         let center=MKMapPoint(x:p.x+sin(angle)*lead-cos(angle)*lateral,y:p.y-cos(angle)*lead-sin(angle)*lateral)
         withAnimation(.linear(duration:0.7)){
-            camera = .camera(MapCamera(centerCoordinate:center.coordinate,distance:range,heading:guide.heading,pitch:48))
+            camera = .camera(MapCamera(centerCoordinate:center.coordinate,distance:range,heading:guide.heading,pitch:0))
         }
     }
     var body:some View {
@@ -505,7 +627,7 @@ struct RoadGuidance:View {
                         .overlay(Circle().stroke(Color.red,lineWidth:3)).shadow(radius:5)
                 }.annotationTitles(.hidden)
             }
-        }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll,showsTraffic:true))
+        }.mapStyle(.standard(elevation:.flat,pointsOfInterest:.excludingAll,showsTraffic:true))
         .mapControls {}
         .onAppear {guide.attach(token,key:key,target:target,label:label);track()}
         .onDisappear {guide.detach(token)}

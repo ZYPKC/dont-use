@@ -346,6 +346,13 @@ test('Driver saved cards, pickup payment, early start and outside charges', asyn
   assert.equal(lookup('recovery').status, 'approved')
   assert.equal(lookup('recovery').paid, true)
   assert.equal(receipts.length, 2)
+  const copy = { trip: 'recovery', email: user.email }
+  await call('emailReceipt', copy, false, 400)
+  await call('emailReceipt', { ...copy, email: 'wrong@example.org' }, true, 400)
+  assert.ok((await call('emailReceipt', copy)).ok)
+  await call('emailReceipt', copy, true, 400)
+  assert.equal(receipts.length, 3)
+  assert.equal(captures, 2)
   db.prepare("DELETE FROM trips WHERE id='recovery'").run()
   const ref = { phone, charge: 'ch_other', amount: 1200 }
   assert.equal((await call('stripeBrowse', ref)).items.length, 1)

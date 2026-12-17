@@ -298,6 +298,7 @@ const bookingReply = (data, driver) =>
         ({
           billing,
           driverDeletedAt,
+          lastReceiptRequest,
           pickupBackup,
           paymentURL,
           consent,
@@ -568,7 +569,9 @@ async function bookings(env, me, driver, b) {
             ? 'Walk-up ' + b.requestId.slice(0, 6).toUpperCase()
             : clean(b.name, 90),
         phone: phoneKey,
-        email: String(b.email || '').slice(0, 160),
+        email: String(b.email || '')
+          .trim()
+          .slice(0, 160),
         from,
         to,
         time,
@@ -587,7 +590,14 @@ async function bookings(env, me, driver, b) {
         ...(walkUp ? { arrival: time } : {}),
         status: walkUp ? 'arrived' : 'approved',
       }
-      if (env.TWILIO_SERVICE && !walkUp)
+      guard(
+        !trip.email ||
+          /^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/.test(trip.email),
+        'Check the receipt email.',
+      )
+      if (b.rideTexts === true && b.textNumber === '+1' + phoneKey)
+        trip.smsConsent = rideConsent(trip)
+      else if (env.TWILIO_SERVICE && !walkUp)
         trip.smsConsent = await scheduledConsent(db, trip)
       const saved = await db
         .prepare(

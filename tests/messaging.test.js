@@ -38,7 +38,12 @@ test('automatic SMS approval, opt-in, reminders, signed replies, opt-out and dup
   }
   let status = 'IN_PROGRESS'
   const sent = []
+  const calls = []
   const mock = async (url, o) => {
+    if (url.endsWith('/Calls.json')) {
+      calls.push(Object.fromEntries(o.body))
+      return Response.json({ sid: 'CA' + 'a'.repeat(32) })
+    }
     if (url.endsWith('/Compliance/Usa2p'))
       return Response.json({
         compliance: [
@@ -220,5 +225,61 @@ test('automatic SMS approval, opt-in, reminders, signed replies, opt-out and dup
   save()
   await worker.smsQueue(env, t, before)
   assert.equal(sent.length, 5)
+  env.DRIVER_DIGEST = require('node:crypto')
+    .createHash('sha256')
+    .update('driver')
+    .digest('hex')
+  const contact = async (op, extra = {}, driver = true) =>
+    worker.fetch(
+      new Request('https://zypkc.com/api', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(driver
+            ? { 'X-Driver-Key': 'driver' }
+            : { 'X-Rider': crypto.randomUUID() }),
+        },
+        body: JSON.stringify({ op, trip: t.id, number: from, ...extra }),
+      }),
+      env,
+    )
+  assert.equal((await contact('driverText', { text: 'Hi' })).status, 400)
+  assert.equal(
+    (await contact('enableRideTexts', { confirmed: true }, false)).status,
+    400,
+  )
+  assert.equal(
+    (await contact('enableRideTexts', { confirmed: true })).status,
+    200,
+  )
+  assert.match(sent[5].Body, /arrived/)
+  assert.equal(
+    (await contact('enableRideTexts', { confirmed: true })).status,
+    200,
+  )
+  assert.equal(sent.length, 6)
+  assert.equal(
+    (await (await contact('driverText', { text: 'At the curb' })).json()).state,
+    'accepted',
+  )
+  assert.match(sent[6].Body, /At the curb/)
+  await hook({ Body: 'STOP', MessageSid: 'SM' + 'f'.repeat(32) })
+  assert.equal((await contact('driverText', { text: 'No' })).status, 400)
+  assert.equal(sent.length, 7)
+  assert.equal((await contact('callRider', {}, false)).status, 400)
+  assert.equal((await contact('callRider')).status, 200)
+  assert.equal(calls[0].From, env.TWILIO_FROM)
+  assert.equal(calls[0].To, '+18164905539')
+  const digits = {
+    CallSid: 'CA' + 'a'.repeat(32),
+    From: env.TWILIO_FROM,
+    To: calls[0].To,
+    Digits: '1',
+  }
+  assert.equal((await hook(digits, 'voice', true)).status, 403)
+  const bridge = await hook(digits, 'voice')
+  assert.equal(bridge.status, 200)
+  assert.ok((await bridge.text()).includes('<Number>' + from + '</Number>'))
+  assert.equal((await hook(digits, 'voice')).status, 403)
   db.close()
 })

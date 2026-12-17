@@ -306,7 +306,7 @@ private struct CarDisplay:View {
             } else {
                 Map(initialPosition:.userLocation(followsHeading:true,fallback:.automatic),interactionModes:[]){
                     UserAnnotation()
-                }.mapStyle(.standard(elevation:.realistic,pointsOfInterest:.excludingAll,showsTraffic:true))
+                }.mapStyle(.standard(elevation:.flat,pointsOfInterest:.excludingAll,showsTraffic:true))
                  .mapControls {}
             }
         }.ignoresSafeArea().allowsHitTesting(false)

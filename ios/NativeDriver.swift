@@ -1091,6 +1091,7 @@ struct TripScreen: View {
                     }
                 }
                 if t.paid && t.status != "refunding" {
+                    ReceiptButton(trip:t)
                     NavigationLink("Payments & refunds"){
                         List {
                             RefundPanel(id:t.id,refundable:t.refundable,refunded:t.refunded,refundStatus:t.refundStatus,pending:t.refundRequest?.cents,store:store,cash:t.cashReceived != nil,external:t.externalPaid == true)
@@ -1403,6 +1404,7 @@ struct RouteBuilder: View {
     }
     @State private var warning=""
     @State private var requestID=UUID().uuidString.lowercased()
+    @State private var rideTexts=false
     @State private var saved=false
     let walkUp:Bool
     @State private var collecting=false
@@ -1430,6 +1432,12 @@ struct RouteBuilder: View {
                 }
                 TextField(walkUp ? "Rider name (optional)" : "Customer name",text:$customer.name).textContentType(.name)
                 TextField(walkUp ? "Phone (optional)" : "Phone",text:$customer.phone).keyboardType(.phonePad)
+                TextField("Receipt email (optional)",text:$customer.email).textContentType(.emailAddress)
+                    .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if customer.number.count==10 {
+                    Toggle("Rider agreed to ride texts",isOn:$rideTexts)
+                    Text("Ask first. ZYPKC sends optional ride updates, arrival and payment texts. Frequency varies. Message and data rates may apply. Reply STOP to stop or HELP for help.").font(.footnote).foregroundStyle(.secondary)
+                }
                 Stepper("Passengers · \(count)",value:$count,in:1...4)
             }
             Section("Route") {
@@ -1483,6 +1491,8 @@ struct RouteBuilder: View {
         .navigationBarTitleDisplayMode(.inline)
         .task{if walkUp && pickup.isEmpty && !created {await locate()};await store.call("contacts")}
         .onChange(of:inputs){_,_ in quote=nil;warning="";requestID=UUID().uuidString.lowercased()}
+        .onChange(of:customer.phone){_,_ in rideTexts=false}
+        .onChange(of:customer.name){_,_ in rideTexts=false}
         .alert("Ride scheduled",isPresented:$saved){Button("Done"){dismiss()}} message:{Text(customer.name+" · "+time.rideStamp)}
     }
     func locate() async {
@@ -1504,6 +1514,8 @@ struct RouteBuilder: View {
                 if save, let quote {
                     guard let edited=priceInCents else {warning="Enter a valid ride price.";return}
                     body["total"]=quote.total
+                    body["rideTexts"]=rideTexts
+                    body["textNumber"]="+1"+customer.number
                     if edited != quote.total {body["ridePrice"]=edited}
                     let reply=try await store.dispatchRequest("scheduleRide",body,as:TripList.self)
                     store.trips=reply.trips.sorted{$0.time<$1.time}
