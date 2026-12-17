@@ -189,7 +189,9 @@ async function collect(env, t, write) {
         'payment_method_types[0]': 'card',
         'metadata[ride]': t.id,
         description: 'ZYPKC private ride',
-        receipt_email: t.email,
+        ...(env.RESEND_API_KEY && env.RESEND_FROM
+          ? {}
+          : { receipt_email: t.email }),
       },
       t.id + '-intent',
     )

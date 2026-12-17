@@ -82,7 +82,8 @@ function queueNotice(env, before, trip) {
     return
   const canceled = trip.status === 'canceled' && before.status !== 'canceled'
   const amount = (trip.refunded || 0) - (before.refunded || 0)
-  if (!canceled && amount <= 0) return
+  const receipt = trip.paid && !before.paid
+  if (!receipt && !canceled && amount <= 0) return
   trip.pendingMail = (trip.pendingMail || []).filter(
     (event) =>
       event.attempts < 10 && event.created >= Date.now() - 23 * 3600000,
@@ -92,12 +93,22 @@ function queueNotice(env, before, trip) {
       'ride-' +
       trip.id +
       '-' +
-      (canceled ? 'cancel' : 'refund') +
+      (canceled ? 'cancel' : receipt ? 'payment' : 'refund') +
       '-' +
       (trip.refunded || 0),
     created: Date.now(),
     pickup: trip.time,
     canceled,
+    receipt: receipt
+      ? {
+          reference: trip.id.slice(0, 8).toUpperCase(),
+          time: trip.capturedAt || trip.cashReceived || Date.now(),
+          paid: trip.captured ?? trip.fare + trip.tip,
+          fare: trip.fare,
+          tip: trip.tip,
+          method: trip.cashReceived ? 'Cash' : trip.paymentLabel || 'Card',
+        }
+      : null,
     amount,
     status: trip.refundStatus,
     attempts: 0,
@@ -122,7 +133,9 @@ async function deliverNotice(env, original) {
   }).format(new Date(event.pickup))
   const subject = event.canceled
     ? 'Your ZYPKC ride was canceled'
-    : 'ZYPKC ride refund'
+    : event.receipt
+      ? 'Your ZYPKC payment receipt'
+      : 'ZYPKC ride refund'
   const lines = [
     'ZYPKC · Driver Brent',
     '',
@@ -130,6 +143,24 @@ async function deliverNotice(env, original) {
       ? 'Your ride scheduled for ' + when + ' Central was canceled.'
       : 'Ride scheduled for ' + when + ' Central.',
   ]
+  if (event.receipt) {
+    const r = event.receipt,
+      price = (c) => '$' + (c / 100).toFixed(2)
+    const date = new Intl.DateTimeFormat('en-US', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'America/Chicago',
+    }).format(new Date(r.time))
+    lines.push(
+      '',
+      'Payment receipt #' + r.reference,
+      'Received ' + date + ' Central',
+      'Ride: ' + price(r.fare),
+      'Tip: ' + price(r.tip),
+      'Total paid: ' + price(r.paid),
+      'Payment method: ' + r.method,
+    )
+  }
   if (event.amount > 0) {
     const value = '$' + (event.amount / 100).toFixed(2)
     lines.push(
@@ -140,11 +171,35 @@ async function deliverNotice(env, original) {
           : 'Refund recorded: ' + value + '.',
     )
   }
-  lines.push('', 'View your rides at https://zypkc.com/book')
+  lines.push(
+    '',
+    'Questions? Call Brent at 816-490-5539.',
+    'View your rides at https://zypkc.com/',
+  )
+  const escapeHtml = (s) =>
+    s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  const html =
+    '<div style="max-width:520px;margin:auto;font:16px/1.55 Arial,sans-serif;color:#21182c"><div style="padding:20px;background:#1b1523;color:#fff;font-weight:bold;font-size:24px">ZYP<span style="color:#f7d372">KC</span></div><div style="padding:20px;background:#f9f6ee"><h2>' +
+    escapeHtml(subject) +
+    '</h2>' +
+    lines
+      .slice(2)
+      .map(
+        (l) =>
+          '<div style="padding:4px 0;' +
+          (l.startsWith('Total paid')
+            ? 'font-size:22px;font-weight:bold;'
+            : '') +
+          '">' +
+          escapeHtml(l) +
+          '</div>',
+      )
+      .join('') +
+    '</div></div>'
   try {
     const result = await fetch('https://api.resend.com/emails', {
       method: 'POST',
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(4000),
       headers: {
         Authorization: 'Bearer ' + env.RESEND_API_KEY,
@@ -156,6 +211,7 @@ async function deliverNotice(env, original) {
         to: [trip.email],
         subject,
         text: lines.join('\n'),
+        html,
       }),
     })
     if (!result.ok || !(await result.json()).id) throw Error('Not accepted')
@@ -183,16 +239,29 @@ async function retryNotices(env) {
     .all()
   for (const row of rows.results) await deliverNotice(env, row.body)
 }
-const jsonReply = (data) =>
+const bookingReply = (data, driver) =>
   answer({
     trips: data
       .filter((t) => t.status !== 'setup')
       .map(
-        ({ billing, consent, smsConsent, contactId, refunds, pendingMail, ...trip }) =>
-          trip,
+        ({
+          billing,
+          consent,
+          smsConsent,
+          contactId,
+          refunds,
+          pendingMail,
+          ...trip
+        }) => ({
+          ...trip,
+          messages: trip.messages
+            .filter((m) => driver || !m.smsId)
+            .map(({ smsId, ...m }) => m),
+        }),
       ),
   })
 async function bookings(env, me, driver, b) {
+  const jsonReply = (data) => bookingReply(data, driver)
   const db = env.DB
   const list = async () => {
     const query = driver
@@ -560,7 +629,8 @@ async function bookings(env, me, driver, b) {
   }
   let original = row.body
   async function write() {
-    queueNotice(env, JSON.parse(original), t)
+    const before = JSON.parse(original)
+    queueNotice(env, before, t)
     const body = JSON.stringify(t)
     if (
       ['approved', 'charging'].includes(t.status) &&
@@ -585,6 +655,7 @@ async function bookings(env, me, driver, b) {
         'Schedule conflict or ride changed. Refresh and try again.',
       )
       original = body
+      if (env.TWILIO_SERVICE) await smsQueue(env, t, before).catch(() => {})
       return
     }
     const saved = await db
@@ -593,6 +664,7 @@ async function bookings(env, me, driver, b) {
       .run()
     guard(saved.meta.changes, 'Ride changed. Refresh and try again.')
     original = body
+    if (env.TWILIO_SERVICE) await smsQueue(env, t, before).catch(() => {})
     if (t.pendingMail?.length) {
       original = await deliverNotice(env, body).catch(() => body)
       t.pendingMail = JSON.parse(original).pendingMail

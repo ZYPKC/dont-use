@@ -225,8 +225,15 @@ async function finalizeSetup(env, t, owner, old) {
     )
     await env.DB.batch(stmts)
   } else await stmts[0].run()
+  if (env.TWILIO_SERVICE)
+    await smsQueue(env, t, JSON.parse(old)).catch(() => {})
 }
 async function runDue(env) {
+  if (env.TWILIO_SERVICE) {
+    const job = smsTick(env).catch(() => {})
+    if (env.defer) env.defer(job)
+    else await job
+  }
   const pending = await env.DB.prepare(
     "SELECT body FROM trips WHERE pickup>=? AND pickup<=? AND json_extract(body,'$.deferred')=1 AND json_extract(body,'$.status') IN ('approved','charging') ORDER BY pickup LIMIT 20",
   )
@@ -249,7 +256,7 @@ async function runDue(env) {
       failed++
     }
   }
-  await retryNotices(env).catch(()=>{})
+  await retryNotices(env).catch(() => {})
   return answer({ done, failed })
 }
 async function contactFor(db, phone) {

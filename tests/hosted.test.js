@@ -40,7 +40,8 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
     const mock = async (url, o) => {
       if (url === 'https://api.resend.com/emails') {
         mail.push({ ...JSON.parse(o.body), key: o.headers['Idempotency-Key'] })
-        if (mail.length === 1) return Response.json({}, { status: 503 })
+        if (mail.length === 1 && mail[0].subject.includes('refund'))
+          return Response.json({}, { status: 503 })
         return Response.json({ id: 'mail-test' })
       }
       const p = new URL(url).pathname,
@@ -373,8 +374,9 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
         200,
       )
       assert.equal(charges + refunds, 0)
-      assert.equal(mail.length, 1)
-      assert.match(mail[0].text, /Refund recorded/)
+      assert.equal(mail.length, 2)
+      assert.match(mail[0].text, /Payment method: Tap to Pay/)
+      assert.match(mail[1].text, /Refund recorded/)
       mail.length = 0
       db.prepare('DELETE FROM trips WHERE id=?').run(trip)
     }
@@ -475,6 +477,7 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       assert.equal(cashHistory.paid, 1680)
       assert.ok((await call('refund', true, { cents: 100, base: 0 })).error)
       const cashReturn = { cashReturned: true, cents: 300, base: 0 }
+      assert.match(mail[0].text, /Payment method: Cash/)
       assert.ok((await call('refund', false, cashReturn)).error)
       assert.equal(
         (await call('refund', true, cashReturn)).trips[0].refunded,
@@ -491,6 +494,7 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       assert.ok((await call('gps')).error)
       return
     }
+    if (decline) assert.equal(mail.length, 0)
     assert.equal(t.paid, !decline, result.error)
     assert.equal(t.status, decline ? 'payment required' : 'approved')
     await call('status', true, { status: 'approved' })
@@ -499,7 +503,10 @@ for (const mode of ['paid', 'decline', 'cash', 'series'])
       const part = { cents: 200, base: 0, reason: 'Fare correction' }
       assert.ok((await call('refund', false, part)).error)
       assert.ok((await call('refund', true, { cents: 2000, base: 0 })).error)
-      assert.equal(mail.length, 0)
+      assert.equal(mail.length, 1)
+      assert.match(mail[0].text, /Total paid: \$16\.80/)
+      assert.match(mail[0].html, /Payment receipt/)
+      mail.length = 0
       const updated = await call('refund', true, part)
       assert.equal(updated.trips[0].refunded, 200)
       assert.equal(updated.trips[0].pendingMail, undefined)

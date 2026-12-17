@@ -122,6 +122,13 @@ async function playlistTracks(env, id) {
 async function serve(req, env) {
   const url = new URL(req.url),
     path = url.pathname
+  if (path === '/twilio/inbound' || path === '/twilio/status') {
+    try {
+      return await twilioHook(req, env, path.slice(8))
+    } catch {
+      return new Response('Temporarily unavailable', { status: 503 })
+    }
+  }
   if (path != '/api') {
     if (
       url.hostname !== 'zypkc.com' &&
@@ -172,6 +179,17 @@ async function serve(req, env) {
   const sid = req.headers.get('X-Rider')
   guard(driver || /^[a-f0-9-]{36}$/.test(sid || ''))
   const me = driver ? 'driver' : await digest(sid)
+  if (op === 'messagingHealth') {
+    guard(driver)
+    const storage = await db
+      .prepare('SELECT count(*) AS total FROM sms_events')
+      .first()
+    return answer({
+      storage: !!storage,
+      sms: await smsStatus(env),
+      mail: !!(env.RESEND_API_KEY && env.RESEND_FROM),
+    })
+  }
   if (op === 'transactions') return transactions(env, me, driver, b)
   if (op === 'contacts' || op === 'saveContact') {
     guard(driver)
@@ -405,9 +423,12 @@ async function serve(req, env) {
   return answer({ error: 'Try again' }, 409)
 }
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     try {
-      return await serve(req, env)
+      return await serve(
+        req,
+        ctx?.waitUntil ? { ...env, defer: (job) => ctx.waitUntil(job) } : env,
+      )
     } catch (e) {
       return answer(
         { error: e.message?.startsWith('D1') ? 'Service busy' : e.message },

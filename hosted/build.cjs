@@ -6,10 +6,10 @@ const files = {}
 for (const [name, mime] of Object.entries({
   'address.js': 'application/javascript',
   'account.js': 'application/javascript',
-  'checkout.js':'application/javascript',
+  'checkout.js': 'application/javascript',
   'book.js': 'application/javascript',
-  'privacy': 'text/html; charset=utf-8',
-  'terms': 'text/html; charset=utf-8',
+  privacy: 'text/html; charset=utf-8',
+  terms: 'text/html; charset=utf-8',
   'index.html': 'text/html; charset=utf-8',
   'style.css': 'text/css',
   'ride.js': 'application/javascript',
@@ -24,6 +24,8 @@ fs.writeFileSync(
   'const files=' +
     JSON.stringify(files) +
     ';\n' +
+    fs.readFileSync('sms.mjs', 'utf8') +
+    '\n' +
     fs.readFileSync('payments.mjs', 'utf8') +
     '\n' +
     fs.readFileSync('extras.mjs', 'utf8') +
