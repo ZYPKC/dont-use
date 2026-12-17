@@ -742,14 +742,14 @@ private struct RiderAccounts:View {
                     AddRiderCard(contact:DriverContact(id:account.id,name:account.name,phone:account.phone,email:account.email))
                     NavigationLink("Saved Cards"){RiderCards(account:account.id,name:account.name)}
                     NavigationLink("Payments & refunds"){CustomerLedger(contact:DriverContact(id:account.id,name:account.name,phone:account.phone,email:account.email))}
-                    Button("Delete Account",role:.destructive){selected=account}.disabled(working)
+                    Button("Delete Rider Account",role:.destructive){selected=account}.disabled(working)
                 }
             }
         }.driverSurface().navigationTitle("Rider Accounts").navigationBarTitleDisplayMode(.inline)
         .searchable(text:$filter,prompt:"Name, phone or email")
         .task{await reload()}.refreshable{await reload()}
         .alert("Delete rider account?",isPresented:Binding(get:{selected != nil},set:{if !$0 {selected=nil}}),presenting:selected){account in
-            Button("Delete Account",role:.destructive){Task{await remove(account)}}
+            Button("Delete Rider Account",role:.destructive){Task{await remove(account)}}
             Button("Cancel",role:.cancel){}
         } message:{account in
             Text("\(account.name)\n\(account.email)\n\(account.phone)\n\nThis permanently removes the ZYPKC login, profile, saved music and saved card links. Ride and payment records and separate contacts are kept.")
@@ -789,11 +789,11 @@ private struct CustomerRemoval:View {
     @State private var warning=""
     @State private var success=""
     var body:some View {
-        Section("Manage customer"){
+        Section("Delete Rider"){
             ForEach(accounts){rider in
                 VStack(alignment:.leading,spacing:6){
                     Text(rider.name+" · "+rider.email).font(.subheadline)
-                    Button("Delete Account",role:.destructive){selected=rider}.buttonStyle(.borderless)
+                    Button("Delete Rider Account",role:.destructive){selected=rider}.buttonStyle(.borderless)
                 }
             }
             Button(customer.id.hasPrefix("trip-") ? "Remove from Customers":"Delete Contact",role:.destructive){removing=true}
@@ -803,7 +803,7 @@ private struct CustomerRemoval:View {
         }.disabled(working)
         .task(id:customer.number){await lookup()}
         .alert("Delete rider account?",isPresented:Binding(get:{selected != nil},set:{if !$0 {selected=nil}}),presenting:selected){rider in
-            Button("Delete Account",role:.destructive){Task{await remove(rider)}}
+            Button("Delete Rider Account",role:.destructive){Task{await remove(rider)}}
             Button("Cancel",role:.cancel){}
         } message:{rider in
             Text("\(rider.name)\n\(rider.email)\n\(rider.phone.usPhone)\n\nDeletes the login, saved music and account card links. Separate contacts and transaction history remain.")
@@ -1523,7 +1523,7 @@ struct CustomerLedger: View {
         List {
             if !problem.isEmpty {Text(problem).foregroundStyle(.orange)}
             AddRiderCard(contact:contact)
-            NavigationLink("Stripe payments"){StripeHistory(contact:contact)}
+            NavigationLink("Outside payments"){StripeHistory(contact:contact)}
             if entries.isEmpty && !loading && problem.isEmpty {Text("No ride transactions yet.")}
             ForEach(entries) { t in
                 Section(date(t.time)+" · "+t.status) {

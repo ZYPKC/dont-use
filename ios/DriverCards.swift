@@ -1,5 +1,5 @@
 import SwiftUI
-import StripePayments
+
 
 func rideMoney(_ cents:Int)->String {
     (Double(cents)/100).formatted(.currency(code:"USD").locale(Locale(identifier:"en_US")))
@@ -46,12 +46,12 @@ struct StripeHistory:View {
     private var heading:some View {
         Section {
             if !browsing {
-                NavigationLink("Link a Stripe payment",destination:StripeHistory(contact:contact,browsing:true))
+                NavigationLink("Link an outside payment",destination:StripeHistory(contact:contact,browsing:true))
             }
             if busy {ProgressView()}
             if !issue.isEmpty {Text(issue).foregroundStyle(.orange)}
             if !busy && items.isEmpty && issue.isEmpty {
-                Text(browsing ? "No unlinked card payments on this page.":"No linked Stripe payments.")
+                Text(browsing ? "No unlinked card payments on this page.":"No linked payments.")
             }
         } header:{Text(contact.name+" · "+contact.phone.usPhone)}
     }
@@ -78,7 +78,7 @@ struct StripeHistory:View {
     }
     var body:some View {
         payments.disabled(busy).driverSurface()
-            .navigationTitle(browsing ? "Link payment":"Stripe payments")
+            .navigationTitle(browsing ? "Link payment":"Outside payments")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text:$filter,prompt:"Name, last four, total or date")
             .task{await self.load()}.refreshable{await self.load()}
@@ -132,7 +132,7 @@ private struct LinkedChargeDetail:View {
                 Text(item.id).font(.caption).textSelection(.enabled)
                 if !issue.isEmpty {Text(issue).foregroundStyle(.orange)}
                 if busy {ProgressView()}
-                Button("Refresh Stripe"){Task{await update()}}
+                Button("Refresh payment"){Task{await update()}}
             }
             ForEach(item.refunds ?? []){refund in
                 LabeledContent("Refund · "+refund.status,value:rideMoney(refund.amount))
@@ -145,7 +145,7 @@ private struct LinkedChargeDetail:View {
                         .disabled(cents<=0 || cents>item.amount-item.refunded)
                 }
             }
-        }.disabled(busy).driverSurface().navigationTitle("Stripe payment")
+        }.disabled(busy).driverSurface().navigationTitle("Outside payment")
             .task{await update()}
             .alert("Refund "+rideMoney(cents)+" to "+item.method+"?",isPresented:$confirming){
                 Button("Refund",role:.destructive){let value=cents;Task{await update(value)}}
@@ -196,6 +196,7 @@ private struct CardEntry:View {
     @State private var target:String?
     @State private var confirmation=""
     var riderName:String=""
+    @State private var publicKey=""
     @State private var clientSecret=""
     @State private var present=false
     @State private var busy=false
@@ -213,7 +214,7 @@ private struct CardEntry:View {
             if busy {ProgressView()}
             if !issue.isEmpty {Text(issue).font(.footnote).foregroundStyle(.orange)}
         }.fullScreenCover(isPresented:$present,onDismiss:{clientSecret=""}){
-            CardForm(secret:clientSecret,rider:trip?.name ?? contact?.name ?? riderName,amount:trip?.amount,finish:finish)
+            CardForm(key:publicKey,secret:clientSecret,rider:trip?.name ?? contact?.name ?? riderName,amount:trip?.amount,finish:finish)
                 .interactiveDismissDisabled()
         }
     }
@@ -235,7 +236,7 @@ private struct CardEntry:View {
                 if result.paid==true {await store.call("trips");busy=false;return}
             } else {busy=false;return}
             guard let secret=result.secret,target==nil || result.setup != nil else{throw URLError(.badServerResponse)}
-            STPAPIClient.shared.publishableKey=result.pk
+            publicKey=result.pk
             clientSecret=secret
             setupID=result.setup ?? ""
             present=true
@@ -285,7 +286,7 @@ private struct CardEntry:View {
         } catch {retrySetup=id;issue=error.localizedDescription}
         busy=false
     }
-    @MainActor private func finish(_ result:STPPaymentHandlerActionStatus){
+    @MainActor private func finish(_ result:CheckoutResult){
         present=false
         Task {
             switch result {
@@ -330,7 +331,7 @@ struct RiderCards:View {
         List {
             Section(name){
                 CardEntry(account:account,trip:nil,saved:{Task{await load()}},riderName:name)
-                Text("Stripe saves this card for future rides. Saving alone won’t charge it.").font(.footnote).foregroundStyle(.secondary)
+                Text("Save for future rides without charging the card.").font(.footnote).foregroundStyle(.secondary)
                 if busy {ProgressView()}
                 if !issue.isEmpty {Text(issue).foregroundStyle(.orange)}
             }
